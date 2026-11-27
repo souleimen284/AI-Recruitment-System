@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/*.db
+data/uploads/*
+!data/uploads/.gitkeep
+legacy/data/*.db
+_backup_before_fixes/

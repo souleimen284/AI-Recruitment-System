@@ -1,0 +1,636 @@
+from typing import Any
+
+import pandas as pd
+import requests
+import streamlit as st
+
+from src.evaluation.explainer import (
+    EXPLAINABILITY_DISCLAIMER,
+    build_radar_chart,
+    heuristic_candidate_breakdown,
+)
+
+
+st.set_page_config(
+    page_title="Automated CV Filtering",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .main .block-container { padding-top: 1.5rem; max-width: 1280px; }
+    h1, h2, h3 { letter-spacing: 0; }
+    [data-testid="stMetric"] {
+        background: #f8fafc;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 14px 16px;
+    }
+    .status-pass { color: #047857; font-weight: 700; }
+    .status-reject { color: #b91c1c; font-weight: 700; }
+    .small-muted { color: #64748b; font-size: 0.9rem; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+PAGES = [
+    "Job Setup",
+    "Upload & Filter CVs",
+    "Chatbot Interview",
+    "Recruiter Dashboard",
+]
+DEFAULT_THRESHOLD = 60.0
+
+
+def init_state() -> None:
+    defaults = {
+        "api_url": "http://localhost:8000",
+        "job_id": None,
+        "job_title": "",
+        "job_description": "",
+        "required_skills": "",
+        "pass_threshold": DEFAULT_THRESHOLD,
+        "candidates": [],
+        "interviews": {},
+        "candidate_breakdowns": {},
+        "bias_audit": None,
+        "synthetic_eval": None,
+    }
+    for key, value in defaults.items():
+        st.session_state.setdefault(key, value)
+
+
+def api_url(path: str) -> str:
+    return f"{st.session_state.api_url.rstrip('/')}{path}"
+
+
+def request_json(method: str, path: str, **kwargs: Any) -> Any:
+    """Call the API and raise an error that contains the backend's 'detail' message."""
+    response = requests.request(method, api_url(path), timeout=240, **kwargs)
+    if response.status_code >= 400:
+        try:
+            detail = response.json().get("detail", response.text)
+        except ValueError:
+            detail = response.text
+        raise requests.HTTPError(f"{response.status_code}: {detail}", response=response)
+    return response.json()
+
+
+def sync_job_state(show_errors: bool = True) -> bool:
+    """Reload candidates and interviews for the active job from the backend.
+
+    The database is the source of truth, so refreshing the browser or loading an
+    existing job shows the same data as before.
+    """
+    job_id = st.session_state.job_id
+    if not job_id:
+        return False
+    try:
+        rows = request_json("GET", f"/jobs/{job_id}/candidates")
+    except requests.RequestException as exc:
+        if show_errors:
+            st.warning(f"Could not load candidates from the API: {exc}")
+        return False
+
+    candidates: list[dict[str, Any]] = []
+    interviews: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        candidates.append(
+            {
+                "candidate_id": row["candidate_id"],
+                "name": row.get("name"),
+                "filename": row.get("filename"),
+                "score": row.get("weighted_score", 0),
+                "similarity_score": row.get("similarity_score"),
+                "llm_score": row.get("llm_score"),
+                "weighted_score": row.get("weighted_score", 0),
+                "passed_filter": row.get("passed_filter", False),
+                "llm_justification": row.get("llm_justification") or [],
+                "interview_score": row.get("interview_score"),
+                "final_ranking_score": row.get("final_ranking_score"),
+                "status": row.get("status"),
+                "recommendation": row.get("recommendation"),
+                "education": row.get("education") or [],
+            }
+        )
+        if row.get("interview_session_id"):
+            interviews[str(row["candidate_id"])] = {
+                "session_id": row["interview_session_id"],
+                "messages": row.get("interview_messages") or [],
+                "complete": bool(row.get("interview_complete")),
+                "report": row.get("interview_report"),
+            }
+    st.session_state.candidates = candidates
+    st.session_state.interviews = interviews
+    return True
+
+
+def reset_job_views() -> None:
+    st.session_state.candidates = []
+    st.session_state.interviews = {}
+    st.session_state.candidate_breakdowns = {}
+    st.session_state.bias_audit = None
+
+
+def candidates_table(candidates: list[dict[str, Any]]) -> pd.DataFrame:
+    rows = []
+    for candidate in candidates:
+        status = "✅ Passed" if candidate.get("passed_filter") else "❌ Rejected"
+        justification = candidate.get("llm_justification") or []
+        rows.append(
+            {
+                "Name": candidate.get("name") or f"Candidate {candidate.get('candidate_id')}",
+                "Score": round(float(candidate.get("weighted_score") or 0), 2),
+                "Status": status,
+                "LLM Justification": " | ".join(justification) if justification else "Not available yet",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def page_job_setup() -> None:
+    st.title("Job Setup")
+    st.caption("Create the role profile that CVs will be parsed and scored against.")
+
+    jobs: list[dict[str, Any]] = []
+    try:
+        jobs = request_json("GET", "/jobs")
+    except requests.RequestException as exc:
+        st.warning(f"Could not reach the API at {st.session_state.api_url}: {exc}")
+
+    job_options = {f"#{j['job_id']} - {j['title']}": j for j in jobs}
+    selected_job_label = st.selectbox(
+        "Load existing job (or leave blank to create new)", [""] + list(job_options.keys())
+    )
+    if selected_job_label:
+        job = job_options[selected_job_label]
+        if st.button("Use this job"):
+            st.session_state.job_id = job.get("job_id")
+            st.session_state.job_title = job.get("title") or ""
+            st.session_state.job_description = job.get("description") or ""
+            st.session_state.pass_threshold = float(job.get("pass_threshold") or DEFAULT_THRESHOLD)
+            reqs = job.get("requirements") or {}
+            if isinstance(reqs, dict):
+                st.session_state.required_skills = ", ".join(reqs.get("required_skills") or [])
+            else:
+                st.session_state.required_skills = str(reqs)
+            reset_job_views()
+            sync_job_state()
+            st.success(
+                f"Loaded job #{st.session_state.job_id} "
+                f"with {len(st.session_state.candidates)} candidate(s)"
+            )
+
+    with st.form("job_setup_form"):
+        title = st.text_input("Job title", value=st.session_state.job_title)
+        description = st.text_area(
+            "Job description",
+            value=st.session_state.job_description,
+            height=220,
+        )
+        required_skills = st.text_area(
+            "Required skills",
+            value=st.session_state.required_skills,
+            placeholder="Python, FastAPI, NLP, SQL, model evaluation",
+            height=100,
+        )
+        pass_threshold = st.slider(
+            "CV filter pass threshold",
+            min_value=0,
+            max_value=100,
+            value=int(st.session_state.pass_threshold),
+            help="Candidates with a CV score at or above this value pass to the interview stage.",
+        )
+        submitted = st.form_submit_button("Create job", type="primary")
+
+    if submitted:
+        if not title.strip() or not description.strip():
+            st.error("Job title and description are required.")
+            return
+        requirements = {
+            "required_skills": [
+                skill.strip() for skill in required_skills.replace("\n", ",").split(",") if skill.strip()
+            ]
+        }
+        try:
+            payload = {
+                "title": title,
+                "description": description,
+                "requirements": requirements,
+                "pass_threshold": pass_threshold,
+            }
+            result = request_json("POST", "/jobs", json=payload)
+            st.session_state.job_id = result["job_id"]
+            st.session_state.job_title = title
+            st.session_state.job_description = description
+            st.session_state.required_skills = required_skills
+            st.session_state.pass_threshold = float(result.get("pass_threshold", pass_threshold))
+            reset_job_views()
+            st.success(f"Job created. Current job ID: {st.session_state.job_id}")
+        except requests.RequestException as exc:
+            st.error(f"Could not create job: {exc}")
+
+    if st.session_state.job_id:
+        st.info(f"Active job: #{st.session_state.job_id} - {st.session_state.job_title}")
+
+
+def page_upload_filter() -> None:
+    st.title("Upload & Filter CVs")
+    require_job()
+
+    files = st.file_uploader(
+        "Upload PDF or DOCX CVs",
+        type=["pdf", "docx"],
+        accept_multiple_files=True,
+    )
+    if files and st.button("Parse and score CVs", type="primary"):
+        overall_progress = st.progress(0)
+        status = st.empty()
+        per_file_progress = {file.name: st.progress(0, text=file.name) for file in files}
+        for index, file in enumerate(files, start=1):
+            status.write(f"Processing {file.name}")
+            per_file_progress[file.name].progress(0.25, text=f"{file.name} - uploading")
+            try:
+                result = request_json(
+                    "POST",
+                    f"/jobs/{st.session_state.job_id}/candidates/upload",
+                    files=[("files", (file.name, file.getvalue(), file.type))],
+                )
+                duplicate = any(item.get("duplicate") for item in result)
+                label = "already uploaded (skipped)" if duplicate else "complete"
+                per_file_progress[file.name].progress(1.0, text=f"{file.name} - {label}")
+                if duplicate:
+                    st.info(f"{file.name} was already uploaded for this job, so it was not scored again.")
+            except requests.RequestException as exc:
+                st.error(f"Failed to process {file.name}: {exc}")
+                per_file_progress[file.name].progress(1.0, text=f"{file.name} - failed")
+            overall_progress.progress(index / len(files))
+        status.write("Filtering complete")
+        st.session_state.bias_audit = None
+
+    sync_job_state()
+
+    with st.expander("Pass threshold", expanded=False):
+        new_threshold = st.slider(
+            "CV filter pass threshold",
+            min_value=0,
+            max_value=100,
+            value=int(st.session_state.pass_threshold),
+            key="threshold_slider",
+        )
+        if st.button("Apply threshold"):
+            try:
+                result = request_json(
+                    "PATCH",
+                    f"/jobs/{st.session_state.job_id}/threshold",
+                    json={"pass_threshold": new_threshold},
+                )
+                st.session_state.pass_threshold = float(result["pass_threshold"])
+                st.success(
+                    f"Threshold set to {result['pass_threshold']:g}: "
+                    f"{result['passed']} of {result['total']} candidates pass."
+                )
+                sync_job_state()
+            except requests.RequestException as exc:
+                st.error(f"Could not update threshold: {exc}")
+
+    if st.session_state.candidates:
+        sorted_candidates = sorted(
+            st.session_state.candidates,
+            key=lambda candidate: float(candidate.get("weighted_score") or 0),
+            reverse=True,
+        )
+        table = candidates_table(sorted_candidates)
+        st.subheader("Filtering results")
+        st.caption(f"Pass threshold: {st.session_state.pass_threshold:g}")
+        styled_table = table.style.map(
+            lambda value: "color: #047857; font-weight: 700;"
+            if value == "✅ Passed"
+            else "color: #b91c1c; font-weight: 700;"
+            if value == "❌ Rejected"
+            else "",
+            subset=["Status"],
+        )
+        st.dataframe(styled_table, use_container_width=True, hide_index=True)
+
+        chart_data = table[["Name", "Score"]].set_index("Name")
+        st.subheader("Score distribution")
+        st.bar_chart(chart_data)
+    else:
+        st.info("Upload CVs to see filtering results.")
+
+
+def page_chatbot() -> None:
+    st.title("Chatbot Interview")
+    require_job()
+    sync_job_state()
+
+    shortlist = sorted(
+        [candidate for candidate in st.session_state.candidates if candidate.get("passed_filter")],
+        key=lambda candidate: float(candidate.get("weighted_score") or 0),
+        reverse=True,
+    )
+    if not shortlist:
+        st.info("No passed candidates in the shortlist yet.")
+        return
+
+    options = {
+        f"{item['name']} - {float(item['weighted_score'] or 0):.2f}": item["candidate_id"]
+        for item in shortlist
+    }
+    selected_label = st.selectbox("Select candidate", list(options.keys()))
+    candidate_id = options[selected_label]
+    interview = st.session_state.interviews.get(
+        str(candidate_id),
+        {"messages": [], "session_id": None, "complete": False, "report": None},
+    )
+
+    if not interview["session_id"]:
+        if st.button("Start interview", type="primary"):
+            with st.spinner("Preparing interview questions..."):
+                try:
+                    request_json("POST", f"/candidates/{candidate_id}/interview/start")
+                    st.rerun()
+                except requests.RequestException as exc:
+                    st.error(f"Could not start interview: {exc}")
+        return
+
+    for message in interview["messages"]:
+        with st.chat_message(message["role"]):
+            st.write(message["content"])
+
+    if interview["complete"]:
+        show_final_report(interview)
+        return
+
+    answer = st.chat_input("Candidate answer")
+    if answer:
+        # The answer is only added to the chat after the backend accepted it, so a
+        # failed request does not leave an orphan message in the transcript.
+        with st.spinner("Evaluating answer..."):
+            try:
+                request_json(
+                    "POST",
+                    f"/candidates/{candidate_id}/interview/{interview['session_id']}/answer",
+                    json={"answer": answer},
+                )
+                st.session_state.bias_audit = None
+                st.rerun()
+            except requests.RequestException as exc:
+                st.error(f"Could not submit answer: {exc}")
+
+
+def page_dashboard() -> None:
+    st.title("Recruiter Dashboard")
+    require_job()
+    sync_job_state()
+
+    candidates = st.session_state.candidates
+    total = len(candidates)
+    passed_filter = sum(1 for candidate in candidates if candidate.get("passed_filter"))
+    advanced = sum(1 for candidate in candidates if candidate.get("recommendation") == "advance")
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Total CVs uploaded", total)
+    col2.metric("% passed filter", f"{((passed_filter / total) * 100):.1f}%" if total else "0.0%")
+    col3.metric(
+        "% advanced after chatbot",
+        f"{((advanced / total) * 100):.1f}%" if total else "0.0%",
+    )
+
+    consolidated = consolidated_ranking_table(candidates)
+    if consolidated.empty:
+        st.info("No candidates uploaded yet.")
+        show_synthetic_evaluation()
+        return
+
+    st.subheader("Candidate Rankings")
+    st.dataframe(consolidated, use_container_width=True, hide_index=True)
+    csv_bytes = consolidated.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        "Export Candidate Rankings to CSV",
+        data=csv_bytes,
+        file_name="candidate_rankings.csv",
+        mime="text/csv",
+    )
+
+    show_candidate_explanation_radar(candidates)
+
+    st.subheader("Candidate details")
+    for candidate in candidates:
+        interview = st.session_state.interviews.get(str(candidate["candidate_id"]), {})
+        report = interview.get("report") or {}
+        with st.expander(f"{candidate.get('name')} - {float(candidate.get('weighted_score') or 0):.2f}"):
+            st.markdown("**LLM justification**")
+            justification = candidate.get("llm_justification") or []
+            st.write(justification or "Not available for this candidate.")
+            st.markdown("**Interview transcript**")
+            messages = interview.get("messages") or []
+            if messages:
+                for message in messages:
+                    speaker = "Interviewer" if message["role"] == "assistant" else "Candidate"
+                    st.write(f"{speaker}: {message['content']}")
+            else:
+                st.write("No interview started.")
+            if report:
+                st.markdown("**Final report**")
+                st.json(report)
+
+    show_bias_audit()
+    show_synthetic_evaluation()
+
+
+def show_bias_audit() -> None:
+    st.subheader("Bias audit")
+    st.caption(EXPLAINABILITY_DISCLAIMER)
+    if st.button("Run bias audit") or st.session_state.bias_audit is None:
+        try:
+            st.session_state.bias_audit = request_json(
+                "GET", f"/jobs/{st.session_state.job_id}/bias-audit"
+            )
+        except requests.RequestException as exc:
+            st.warning(f"Bias audit unavailable: {exc}")
+            return
+    audit = st.session_state.bias_audit
+    if not audit:
+        return
+    if audit.get("sample_size", 0) < 4:
+        st.info("Bias audit needs more candidates (at least 2 per group) to detect gaps.")
+    if audit.get("warnings"):
+        for warning in audit["warnings"]:
+            st.warning(warning)
+    else:
+        st.success("No score anomalies flagged for this job.")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**By approximate name-origin bucket**")
+        st.dataframe(_stats_frame(audit.get("name_origin_stats", {})), use_container_width=True)
+    with right:
+        st.markdown("**By education level**")
+        st.dataframe(_stats_frame(audit.get("education_level_stats", {})), use_container_width=True)
+
+
+def show_synthetic_evaluation() -> None:
+    st.subheader("Evaluation metrics (synthetic demo set)")
+    st.caption(
+        "Precision, recall and F1 of the semantic filter on 10 built-in labeled examples "
+        "(5 hire, 5 reject). This is a demo sanity check, not a real accuracy claim."
+    )
+    threshold = st.slider("Semantic score threshold for 'hire'", 0, 100, 50, key="eval_threshold")
+    if st.button("Run evaluation"):
+        with st.spinner("Scoring the synthetic test set..."):
+            try:
+                st.session_state.synthetic_eval = request_json(
+                    "GET", "/evaluation/synthetic", params={"threshold": threshold}
+                )
+            except requests.RequestException as exc:
+                st.warning(f"Evaluation unavailable: {exc}")
+    result = st.session_state.synthetic_eval
+    if result:
+        cols = st.columns(3)
+        cols[0].metric("Precision", f"{result['precision']:.2f}")
+        cols[1].metric("Recall", f"{result['recall']:.2f}")
+        cols[2].metric("F1", f"{result['f1']:.2f}")
+        st.caption(
+            f"Threshold {result['threshold']:g} on {result['sample_size']} examples. "
+            f"Mean interview score: hire {result['mean_interview_score_hire']}, "
+            f"reject {result['mean_interview_score_reject']}."
+        )
+
+
+def _stats_frame(stats: dict[str, dict[str, Any]]) -> pd.DataFrame:
+    if not stats:
+        return pd.DataFrame(columns=["Group", "Count", "Mean score", "Variance"])
+    return pd.DataFrame(
+        [
+            {
+                "Group": group,
+                "Count": values.get("count"),
+                "Mean score": values.get("mean"),
+                "Variance": values.get("variance"),
+            }
+            for group, values in stats.items()
+        ]
+    )
+
+
+def consolidated_ranking_table(candidates: list[dict[str, Any]]) -> pd.DataFrame:
+    """One table with embedding score, LLM CV score, CV combined score, interview score,
+    final ranking score and status. Sorted by final ranking score when available,
+    otherwise by CV combined score."""
+    rows = []
+    for candidate in candidates:
+        interview = candidate.get("interview_score")
+        final_score = candidate.get("final_ranking_score")
+        status = candidate.get("status") or "not started"
+        rows.append(
+            {
+                "Name": candidate.get("name"),
+                "Embedding Score": round(float(candidate.get("similarity_score") or 0.0), 2),
+                "LLM CV Score": round(float(candidate.get("llm_score") or 0.0), 2),
+                "CV Combined Score": round(float(candidate.get("weighted_score") or 0.0), 2),
+                "Passed Filter": "Yes" if candidate.get("passed_filter") else "No",
+                "Interview Score": "—" if interview is None else round(float(interview), 2),
+                "Final Ranking Score": "—" if final_score is None else round(float(final_score), 2),
+                "Status": str(status).title(),
+            }
+        )
+    if not rows:
+        return pd.DataFrame(rows)
+    df = pd.DataFrame(rows)
+    df["_final_sort"] = df["Final Ranking Score"].apply(
+        lambda value: float(value) if value != "—" else float("-inf")
+    )
+    df = df.sort_values(by=["_final_sort", "CV Combined Score"], ascending=[False, False]).drop(
+        columns=["_final_sort"]
+    )
+    df.insert(0, "Rank", range(1, len(df) + 1))
+    return df
+
+
+def show_final_report(interview: dict[str, Any]) -> None:
+    report = interview.get("report")
+    if not report:
+        st.info("Interview complete. Final report is not loaded yet.")
+        return
+    st.subheader("Final report")
+    cols = st.columns(2)
+    cols[0].metric("Chat score", report.get("final_chat_score", 0))
+    cols[1].metric("Recommendation", str(report.get("recommendation", "hold")).title())
+    st.write(report.get("overall_impression", ""))
+    with st.expander("Questions and answers", expanded=True):
+        st.json(report.get("questions_answers", []))
+
+
+def require_job() -> None:
+    if not st.session_state.job_id:
+        st.warning("Create a job on the Job Setup page first.")
+        st.stop()
+
+
+def show_candidate_explanation_radar(candidates: list[dict[str, Any]]) -> None:
+    st.subheader("Candidate explanation radar")
+    if not candidates:
+        st.info("Upload candidates to generate score breakdown charts.")
+        return
+
+    options = {
+        f"{candidate.get('name')} - {float(candidate.get('weighted_score') or 0):.2f}": candidate
+        for candidate in candidates
+    }
+    selected = st.selectbox("Explain candidate", list(options.keys()))
+    candidate = options[selected]
+    interview = st.session_state.interviews.get(str(candidate["candidate_id"]), {})
+    candidate_with_report = {
+        **candidate,
+        "interview_report": interview.get("report") or {},
+    }
+    breakdown_key = str(candidate["candidate_id"])
+    if st.button("Generate LLM breakdown", type="secondary"):
+        with st.spinner("Asking the LLM for a breakdown..."):
+            try:
+                st.session_state.candidate_breakdowns[breakdown_key] = request_json(
+                    "GET",
+                    f"/candidates/{candidate['candidate_id']}/explain",
+                )
+            except requests.RequestException as exc:
+                st.warning(f"LLM breakdown unavailable, using local fallback: {exc}")
+                st.session_state.candidate_breakdowns[breakdown_key] = heuristic_candidate_breakdown(
+                    candidate_with_report
+                )
+    breakdown = st.session_state.candidate_breakdowns.get(breakdown_key)
+    if not breakdown:
+        breakdown = heuristic_candidate_breakdown(candidate_with_report)
+    st.plotly_chart(
+        build_radar_chart(breakdown, title=f"Score Breakdown: {candidate.get('name')}"),
+        use_container_width=True,
+    )
+    with st.expander("Breakdown explanation"):
+        st.write(breakdown["explanation"])
+
+
+init_state()
+
+with st.sidebar:
+    st.title("CV Filtering")
+    st.session_state.api_url = st.text_input("API URL", st.session_state.api_url)
+    page = st.radio("Navigation", PAGES)
+    st.divider()
+    if st.session_state.job_id:
+        st.caption(f"Active job #{st.session_state.job_id}")
+    else:
+        st.caption("No active job")
+
+
+if page == "Job Setup":
+    page_job_setup()
+elif page == "Upload & Filter CVs":
+    page_upload_filter()
+elif page == "Chatbot Interview":
+    page_chatbot()
+else:
+    page_dashboard()
