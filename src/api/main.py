@@ -1,25 +1,42 @@
 import asyncio
 import hashlib
-import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, func, inspect, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+from sqlalchemy.orm import Session
 
+from src.api.common import (
+    _apply_interview_result,
+    _clamp,
+    _job_payload,
+    _job_threshold,
+    _json_dumps,
+    _json_loads,
+    _restore_bot,
+)
+from src.api.db import (
+    Base,
+    Candidate,
+    InterviewSession,
+    Invitation,
+    Job,
+    SessionLocal,
+    engine,
+    ensure_new_columns,
+    get_db,
+)
+from src.api.voice import backfill_invitations, ensure_invitation, ensure_invitations_for_job
+from src.api.voice import router as voice_router
 from src.chatbot.interview_bot import InterviewBot, convert_legacy_state
 from src.config import (
-    API_DATABASE_URL,
     CORS_ORIGINS,
     MAX_UPLOAD_MB,
-    PASS_THRESHOLD,
     UPLOAD_DIR,
 )
 from src.evaluation.explainer import (
@@ -34,82 +51,17 @@ from src.scoring.scorer import score_candidate
 
 
 logger = logging.getLogger(__name__)
-DATABASE_URL = API_DATABASE_URL
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
 MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
-
-
-class Base(DeclarativeBase):
-    pass
-
-
-class Job(Base):
-    __tablename__ = "api_jobs"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    title: Mapped[str] = mapped_column(String(240))
-    description: Mapped[str] = mapped_column(Text)
-    requirements_json: Mapped[str] = mapped_column(Text, default="{}")
-    pass_threshold: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-
-    candidates: Mapped[list["Candidate"]] = relationship(back_populates="job")
-
-
-class Candidate(Base):
-    __tablename__ = "api_candidates"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    job_id: Mapped[int] = mapped_column(ForeignKey("api_jobs.id"), index=True)
-    name: Mapped[str] = mapped_column(String(240))
-    filename: Mapped[str] = mapped_column(String(500))
-    file_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True, default=None)
-    parsed_cv_json: Mapped[str] = mapped_column(Text)
-    similarity_score: Mapped[float] = mapped_column(Float, default=0.0)
-    llm_score: Mapped[float] = mapped_column(Float, default=0.0)
-    weighted_score: Mapped[float] = mapped_column(Float, default=0.0)
-    passed_filter: Mapped[bool] = mapped_column(Boolean, default=False)
-    interview_score: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
-    combined_final_score: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
-    recommendation: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
-    justification_json: Mapped[str] = mapped_column(Text, default="[]")
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-
-    job: Mapped["Job"] = relationship(back_populates="candidates")
-    interview_sessions: Mapped[list["InterviewSession"]] = relationship(back_populates="candidate")
-
-
-class InterviewSession(Base):
-    __tablename__ = "api_interview_sessions"
-
-    id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
-    candidate_id: Mapped[int] = mapped_column(ForeignKey("api_candidates.id"), index=True)
-    state_json: Mapped[str] = mapped_column(Text)
-    final_report_json: Mapped[str | None] = mapped_column(Text, nullable=True)
-    is_complete: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    candidate: Mapped["Candidate"] = relationship(back_populates="interview_sessions")
-
-
-if DATABASE_URL.startswith("sqlite:///"):
-    _db_path = DATABASE_URL.replace("sqlite:///", "", 1)
-    if _db_path and _db_path != ":memory:":
-        Path(_db_path).parent.mkdir(parents=True, exist_ok=True)
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {},
-)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
-    _ensure_new_columns()
+    ensure_new_columns()
+    created = backfill_invitations()
+    if created:
+        logger.info("Created %s interview invitations for candidates who already passed", created)
     if not groq_client.available:
         logger.warning("No LLM API key configured: heuristic fallbacks will be used.")
     yield
@@ -194,6 +146,8 @@ class CandidateDetail(BaseModel):
     interview_messages: list[dict[str, str]]
     interview_report: dict[str, Any] | None
     interview_progress: dict[str, int] | None = None
+    invitation_status: str | None = None
+    interview_via_invitation: bool = False
 
 
 class ShortlistCandidate(BaseModel):
@@ -236,14 +190,6 @@ class InterviewAnswerResponse(BaseModel):
     ended_early: bool = False
     end_reason: str | None = None
     progress: dict[str, int] | None = None
-
-
-def get_db() -> Generator[Session, None, None]:
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 @app.get("/health")
@@ -300,6 +246,8 @@ def update_threshold(
     candidates = db.query(Candidate).filter(Candidate.job_id == job_id).all()
     for candidate in candidates:
         candidate.passed_filter = float(candidate.weighted_score or 0) >= payload.pass_threshold
+    db.flush()
+    ensure_invitations_for_job(db, job.id)  # candidates who now pass get their invitation
     db.commit()
     return ThresholdResult(
         job_id=job.id,
@@ -415,6 +363,8 @@ async def upload_candidates(
         candidate.weighted_score = score["weighted_score"]
         candidate.passed_filter = score["passed"]
         candidate.justification_json = _json_dumps(score["justification"])
+        db.flush()
+        ensure_invitation(db, candidate)  # simulated e-mail with the voice interview link
         db.commit()
         db.refresh(candidate)
         results.append(_upload_result(candidate))
@@ -584,33 +534,6 @@ async def explain_candidate(
     )
 
 
-NEW_COLUMNS = {
-    "api_candidates": {
-        "interview_score": "FLOAT",
-        "combined_final_score": "FLOAT",
-        "recommendation": "VARCHAR(20)",
-        "file_hash": "VARCHAR(64)",
-    },
-    "api_jobs": {
-        "pass_threshold": "FLOAT",
-    },
-}
-
-
-def _ensure_new_columns() -> None:
-    """Add columns introduced after the database was first created (SQLite has no auto-migrate)."""
-    inspector = inspect(engine)
-    tables = set(inspector.get_table_names())
-    with engine.begin() as connection:
-        for table, columns in NEW_COLUMNS.items():
-            if table not in tables:
-                continue
-            existing = {column["name"] for column in inspector.get_columns(table)}
-            for column_name, column_type in columns.items():
-                if column_name not in existing:
-                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column_name} {column_type}"))
-
-
 async def _read_upload(upload: UploadFile) -> tuple[str, bytes]:
     filename = Path(upload.filename or "cv").name
     extension = Path(filename).suffix.lower()
@@ -651,6 +574,7 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
     messages: list[dict[str, str]] = []
     report = None
     progress = None
+    invitation = db.query(Invitation).filter(Invitation.candidate_id == candidate.id).first()
     if session is not None:
         state = _json_loads(session.state_json, {})
         if "transcript" not in state:
@@ -687,49 +611,9 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
         interview_messages=messages,
         interview_report=report,
         interview_progress=progress,
+        invitation_status=invitation.status if invitation else None,
+        interview_via_invitation=bool(invitation and session and invitation.session_id == session.id),
     )
-
-
-def _restore_bot(session: InterviewSession, candidate: Candidate) -> InterviewBot:
-    """Rebuild the interview agent from the state saved in the database."""
-    return InterviewBot.from_dict(
-        _json_loads(session.state_json, {}),
-        client=groq_client,
-        candidate_cv=_json_loads(candidate.parsed_cv_json, {}),
-        job_description=_job_payload(candidate.job),
-    )
-
-
-def _apply_interview_result(candidate: Candidate, report: dict[str, Any]) -> None:
-    interview_score = float(report.get("interview_score", report.get("final_chat_score", 0)) or 0)
-    if 0.0 <= interview_score <= 1.0:
-        interview_score *= 100.0
-    interview_score = round(_clamp(interview_score, 0.0, 100.0), 2)
-
-    cv_filter_score = round(_clamp(float(candidate.weighted_score or 0), 0.0, 100.0), 2)
-
-    candidate.interview_score = interview_score
-    candidate.combined_final_score = round((0.4 * cv_filter_score) + (0.6 * interview_score), 2)
-    recommendation = str(report.get("recommendation") or "").lower().strip()
-    if recommendation not in {"advance", "hold", "reject"}:
-        recommendation = _recommendation_from_interview_score(interview_score)
-    candidate.recommendation = recommendation
-
-
-def _recommendation_from_interview_score(interview_score: float) -> str:
-    if interview_score >= 80:
-        return "advance"
-    if interview_score >= 60:
-        return "hold"
-    return "reject"
-
-
-def _job_threshold(job: Job) -> float:
-    return float(job.pass_threshold) if job.pass_threshold is not None else PASS_THRESHOLD
-
-
-def _clamp(value: float, minimum: float, maximum: float) -> float:
-    return max(minimum, min(maximum, value))
 
 
 def _get_job_or_404(db: Session, job_id: int) -> Job:
@@ -753,22 +637,5 @@ def _get_interview_or_404(db: Session, session_id: str, candidate_id: int) -> In
     return session
 
 
-def _job_payload(job: Job) -> dict[str, Any]:
-    return {
-        "title": job.title,
-        "description": job.description,
-        "requirements": _json_loads(job.requirements_json, {}),
-    }
-
-
-def _json_dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
-def _json_loads(value: str | None, default: Any) -> Any:
-    if not value:
-        return default
-    try:
-        return json.loads(value)
-    except json.JSONDecodeError:
-        return default
+# Registered last so /interview/{token} cannot shadow routes such as /interview/graph.
+app.include_router(voice_router)

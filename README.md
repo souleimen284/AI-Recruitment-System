@@ -13,6 +13,9 @@ The system is designed for an academic or prototype presentation. It uses free/l
   - LLM reasoning with Groq (`openai/gpt-oss-120b`)
 - Rank candidates after the CV filtering stage.
 - Run a dynamic chatbot interview for shortlisted candidates.
+- Invite candidates who pass the CV filter (simulated e-mail) to a live voice interview over WebSocket,
+  with answers transcribed by Whisper (Groq) and evaluated by the LangGraph interview agent.
+- nginx reverse proxy in front of the recruiter app, the API and the candidate interview page.
 - Update final ranking after interview completion.
 - Show recruiter dashboard metrics, final recommendations, bias audit, radar chart explanations, and CSV export.
 
@@ -29,6 +32,9 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - DOCX parsing: `python-docx`
 - Interview orchestration: LangGraph (state machine agent, see below)
 - Explainability charts: Plotly
+- Speech-to-text: OpenAI Whisper (`whisper-large-v3-turbo`) through Groq
+- Real-time interview channel: FastAPI WebSocket
+- Reverse proxy: nginx (Docker)
 
 ## Architecture
 
@@ -69,6 +75,11 @@ src/
   config.py                    # Settings read from .env
   llm.py                       # Groq client with automatic OpenRouter fallback
   api/main.py                  # Main FastAPI backend used by app.py
+  api/db.py                    # SQLAlchemy models (jobs, candidates, interviews, invitations)
+  api/common.py                # Helpers shared by the HTTP API and the voice interview
+  api/voice.py                 # Invitations, mailbox, candidate page, WebSocket voice interview
+  speech.py                    # Whisper speech-to-text through Groq
+  web/interview.html           # Candidate interview page (recording, questions read aloud)
   parsers/cv_parser.py         # CV and job-description parsing
   scoring/scorer.py            # Semantic + LLM scoring engine
   chatbot/interview_graph.py   # LangGraph interview agent: state, nodes, routing, stop policy
@@ -82,6 +93,9 @@ data/
   recruitment_api.db           # SQLite DB created at runtime
 
 samples/                       # 4 sample jobs + 16 fictional CVs for testing
+
+deploy/nginx/nginx.conf        # nginx reverse proxy config (used by docker-compose.yml)
+docker-compose.yml             # Runs nginx in Docker
 
 tests/                         # Interview agent tests (fake LLM, no API key needed)
 
@@ -122,6 +136,55 @@ scoring, generic interview questions) so the demo does not crash.
 
 Other optional settings (see `.env.example`): `PASS_THRESHOLD` (default 60),
 `MAX_UPLOAD_MB` (default 10), `MAX_FOLLOW_UPS` (default 2), `API_DATABASE_URL`.
+
+## Voice Interview (Invitations, WebSocket, Whisper, nginx)
+
+```text
+CV passes the threshold ──► invitation "e-mail" with a secret link ──► Mailbox page (simulated)
+                                                                        │
+candidate opens http://localhost:8080/interview/<token>  ◄──────────────┘
+        │  nginx :8080
+        ▼
+  candidate page ──WebSocket /ws/interview/<token>──► FastAPI
+     ▲   │ spoken answer (WebM audio)                   │ Whisper (Groq) → text
+     │   │                                              │ LangGraph interview agent (Groq LLM)
+     └───┴──── next question (read aloud by the browser) ◄┘
+```
+
+- **Invitations.** A candidate is invited automatically when their CV passes the threshold:
+  at upload, when the recruiter lowers the threshold, and at startup for candidates who passed
+  before this feature existed. Each candidate gets one invitation with an unguessable link. No
+  e-mail is sent: the **Mailbox (simulated)** page shows each e-mail with an *Open interview link* button.
+- **Candidate page.** Questions appear on screen and are read aloud by the browser (in the
+  interview's language). The candidate presses the microphone button, answers, and presses it
+  again; the recording is sent as one binary WebSocket message.
+- **Transcription.** The backend sends the audio to Groq's Whisper (`WHISPER_MODEL`, default
+  `whisper-large-v3-turbo`), with the current question as context to help with technical words.
+  The free tier allows about 20 transcriptions per minute.
+- **Agent.** The transcript goes to the same LangGraph agent as the typed interview (follow-ups,
+  rephrasing, early stop, language switch). The final report updates the ranking and dashboard.
+  The recruiter can watch the transcript live on the Chatbot Interview page.
+- **Resilience.** The interview state is saved after every answer: if the connection drops, the
+  candidate presses *Reconnect* and continues where they were. A link cannot be open in two
+  windows at once, and a completed interview cannot be answered again.
+- **Microphone access** works on `http://localhost`. To interview someone on another device,
+  serve the app over HTTPS (browsers only allow microphones on secure origins).
+
+### Running it with nginx
+
+1. Start Docker Desktop.
+2. Double-click `run_project.bat` (or run the API, Streamlit and `docker compose up -d`).
+3. Open the app through nginx: <http://localhost:8080>. API docs: <http://localhost:8080/api/docs>.
+
+| URL (nginx :8080) | Goes to |
+| --- | --- |
+| `/` | Streamlit recruiter app (port 8501, WebSocket upgraded) |
+| `/interview/<token>` | Candidate interview page (FastAPI, port 8000) |
+| `/ws/interview/<token>` | WebSocket voice interview (1 h read timeout) |
+| `/api/...` | FastAPI REST API (prefix removed), e.g. `/api/health` |
+
+The API and Streamlit listen on all interfaces so that nginx, inside Docker, can reach them through
+`host.docker.internal`. Windows may ask to allow Python through the firewall the first time.
 
 ## Sample Data For Testing
 
@@ -414,6 +477,10 @@ POST /candidates/{candidate_id}/interview/{session_id}/answer
 GET  /candidates/{candidate_id}/interview/{session_id}/report
 GET  /candidates/{candidate_id}/explain
 GET  /interview/graph                     # nodes/edges/mermaid of the interview agent
+GET  /mailbox?job_id=1                    # simulated invitation e-mails
+GET  /invitations/{token}                 # invitation info for the candidate page
+GET  /interview/{token}                   # candidate interview page
+WS   /ws/interview/{token}                # live voice interview
 ```
 
 ## Demo Job Description

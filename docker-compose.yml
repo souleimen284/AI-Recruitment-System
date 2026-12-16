@@ -1,0 +1,13 @@
+# nginx reverse proxy. The API (port 8000) and Streamlit (port 8501) run on your machine
+# (run_project.bat starts them); nginx reaches them through host.docker.internal.
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: recruitment-nginx
+    ports:
+      - "8080:80"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

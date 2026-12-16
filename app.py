@@ -42,6 +42,7 @@ st.markdown(
 PAGES = [
     "Job Setup",
     "Upload & Filter CVs",
+    "Mailbox (simulated)",
     "Chatbot Interview",
     "Recruiter Dashboard",
 ]
@@ -126,6 +127,7 @@ def sync_job_state(show_errors: bool = True) -> bool:
                 "complete": bool(row.get("interview_complete")),
                 "report": row.get("interview_report"),
                 "progress": row.get("interview_progress"),
+                "via_invitation": bool(row.get("interview_via_invitation")),
             }
     st.session_state.candidates = candidates
     st.session_state.interviews = interviews
@@ -467,6 +469,15 @@ def page_chatbot() -> None:
         show_final_report(interview)
         return
 
+    if interview.get("via_invitation"):
+        st.info(
+            "The candidate is doing this interview by voice through their invitation link. "
+            "The transcript updates as they answer."
+        )
+        if st.button("Refresh transcript"):
+            st.rerun()
+        return
+
     answer = st.chat_input("Candidate answer")
     if answer:
         # The answer is only added to the chat after the backend accepted it, so a
@@ -512,6 +523,57 @@ def show_interview_graph() -> None:
             "Dashed arrows are decisions. The `decide` node stops the interview early when answers are "
             "consistently weak, the candidate is unresponsive or abusive, or the candidate withdraws."
         )
+
+
+STATUS_LABELS = {
+    "sent": "Sent",
+    "opened": "Opened",
+    "in_progress": "Interview in progress",
+    "completed": "Interview completed",
+}
+
+
+def page_mailbox() -> None:
+    st.title("Mailbox (simulated)")
+    st.caption(
+        "Candidates who pass the CV filter are invited automatically. In production these would be "
+        "e-mailed; here the e-mails are shown so you can open the interview link yourself."
+    )
+    jobs: list[dict[str, Any]] = []
+    try:
+        jobs = request_json("GET", "/jobs")
+    except requests.RequestException as exc:
+        st.warning(f"Could not reach the API: {exc}")
+        return
+    labels = {"All jobs": None, **{f"#{j['job_id']} - {j['title']}": j["job_id"] for j in jobs}}
+    default = next(
+        (i for i, job_id in enumerate(labels.values()) if job_id == st.session_state.job_id), 0
+    )
+    choice = st.selectbox("Job", list(labels.keys()), index=default)
+    params = {"job_id": labels[choice]} if labels[choice] is not None else {}
+    try:
+        emails = request_json("GET", "/mailbox", params=params)
+    except requests.RequestException as exc:
+        st.error(f"Could not load the mailbox: {exc}")
+        return
+    if st.button("Refresh"):
+        st.rerun()
+    if not emails:
+        st.info("No invitations yet. Candidates are invited as soon as their CV passes the threshold.")
+        return
+    st.write(f"{len(emails)} invitation(s)")
+    for email in emails:
+        with st.container(border=True):
+            top = st.columns([3, 2])
+            top[0].markdown(f"**{email['subject']}**")
+            status = STATUS_LABELS.get(email["status"], email["status"])
+            if email["status"] == "completed" and email.get("recommendation"):
+                status += f" · {str(email['recommendation']).title()}"
+            top[1].markdown(f"<div style='text-align:right'>{status}</div>", unsafe_allow_html=True)
+            st.caption(f"To: {email['candidate_name']} <{email['to']}> · {email['job_title']} · {email['created_at'] or ''}")
+            with st.expander("Read e-mail"):
+                st.text(email["body"])
+            st.link_button("Open interview link", email["link"])
 
 
 def page_dashboard() -> None:
@@ -837,6 +899,8 @@ if page == "Job Setup":
     page_job_setup()
 elif page == "Upload & Filter CVs":
     page_upload_filter()
+elif page == "Mailbox (simulated)":
+    page_mailbox()
 elif page == "Chatbot Interview":
     page_chatbot()
 else:

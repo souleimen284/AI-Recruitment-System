@@ -67,6 +67,14 @@ INTERVIEW_MAX_TURNS = _env_int("INTERVIEW_MAX_TURNS", 20)
 # Characters of CV text sent to the LLM (keeps requests inside free-tier limits).
 MAX_CV_CHARS_FOR_LLM = _env_int("MAX_CV_CHARS_FOR_LLM", 12000)
 
+# --- Voice interview ----------------------------------------------------------------
+# Speech-to-text model on Groq (OpenAI Whisper).
+WHISPER_MODEL = _env("WHISPER_MODEL", "whisper-large-v3-turbo")
+# Address candidates use to open their interview link (nginx in front of the app).
+PUBLIC_BASE_URL = _env("PUBLIC_BASE_URL", "http://localhost:8080")
+# Largest audio answer accepted over the WebSocket.
+MAX_AUDIO_MB = _env_float("MAX_AUDIO_MB", 15.0)
+
 CORS_ORIGINS = [
     origin.strip()
     for origin in _env("CORS_ORIGINS", "http://localhost:8501,http://127.0.0.1:8501").split(",")

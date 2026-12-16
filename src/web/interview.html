@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice interview</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c1f24; --muted:#5f6670; --line:#e3e6ea; --accent:#2f5fd0; --accent-text:#fff; --rec:#c8322d; --ok:#1d7a4f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14161a; --card:#1d2026; --text:#eceef1; --muted:#a2a9b3; --line:#2e333b; --accent:#6d93ef; --accent-text:#0d1220; --rec:#ef6b66; --ok:#5ec796; } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text); font:16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display:flex; justify-content:center; padding:32px 16px; }
+  main { width:100%; max-width:640px; }
+  header { margin-bottom:20px; }
+  h1 { font-size:22px; font-weight:600; margin:0 0 4px; }
+  .muted { color:var(--muted); font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:24px; }
+  .kind { display:inline-block; font-size:12px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:2px 10px; margin-bottom:10px; }
+  #question { font-size:20px; line-height:1.5; margin:0 0 20px; min-height:60px; }
+  .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  button { font:inherit; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--text); padding:10px 16px; cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--accent-text); border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  #record { width:72px; height:72px; border-radius:50%; background:var(--accent); border:none; color:var(--accent-text); font-size:13px; }
+  #record.on { background:var(--rec); animation:pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform:scale(1.06); } }
+  @media (prefers-reduced-motion: reduce) { #record.on { animation:none; } }
+  #status { min-height:24px; }
+  #transcript { margin-top:18px; padding:12px 14px; border-left:3px solid var(--line); color:var(--muted); font-size:15px; display:none; }
+  .progress { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin:0 0 18px; }
+  .progress > div { height:100%; width:0; background:var(--accent); transition:width .4s; }
+  .error { color:var(--rec); }
+  .done { color:var(--ok); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title">Voice interview</h1>
+    <div class="muted" id="subtitle">Connecting…</div>
+  </header>
+
+  <section class="card" id="intro">
+    <p>This is a short spoken interview with an AI interviewer. Each question is read aloud. Press the microphone button, answer, then press it again to send your answer.</p>
+    <p class="muted">Use a quiet place. Your browser will ask for microphone access. You can end the interview at any time by saying so.</p>
+    <button class="primary" id="start" disabled>Start interview</button>
+  </section>
+
+  <section class="card" id="stage" hidden>
+    <div class="progress" aria-hidden="true"><div id="bar"></div></div>
+    <div class="muted" id="counter"></div>
+    <span class="kind" id="kind" hidden></span>
+    <p id="question" aria-live="polite"></p>
+    <div class="row">
+      <button id="record" aria-label="Start recording" disabled>Record</button>
+      <button id="replay" disabled>Replay question</button>
+      <span class="muted" id="timer"></span>
+    </div>
+    <p id="status" class="muted" aria-live="polite"></p>
+    <div id="transcript"></div>
+    <button id="reconnect" hidden>Reconnect</button>
+  </section>
+</main>
+
+<script>
+const token = decodeURIComponent(location.pathname.split("/").filter(Boolean).pop() || "");
+const $ = (id) => document.getElementById(id);
+const KIND = { follow_up: "Follow-up question", clarification: "Rephrased", closing: "" };
+const MAX_SECONDS = 180;
+let ws, recorder, chunks = [], stream, current = null, timerId = null, started = false, finished = false;
+
+function setStatus(text, cls = "muted") { $("status").textContent = text; $("status").className = cls; }
+
+function speak(text, lang) {
+  if (!("speechSynthesis" in window) || !text) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang || "en-US";
+  const voice = speechSynthesis.getVoices().find(v => v.lang === u.lang) || speechSynthesis.getVoices().find(v => v.lang.startsWith(u.lang.slice(0, 2)));
+  if (voice) u.voice = voice;
+  speechSynthesis.speak(u);
+}
+
+function connect() {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${scheme}://${location.host}/ws/interview/${encodeURIComponent(token)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { $("reconnect").hidden = true; };
+  ws.onmessage = (event) => handle(JSON.parse(event.data));
+  ws.onclose = () => {
+    $("record").disabled = true;
+    if (!finished && started) { setStatus("Connection lost. Your answers so far are saved.", "error"); $("reconnect").hidden = false; }
+  };
+}
+
+function handle(msg) {
+  if (msg.type === "welcome") {
+    $("title").textContent = msg.job ? `Interview: ${msg.job}` : "Voice interview";
+    $("subtitle").textContent = msg.candidate ? `Welcome, ${msg.candidate}` : "";
+    $("start").disabled = false;
+  } else if (msg.type === "status") {
+    const text = { preparing: "Preparing your questions…", transcribing: "Listening to your answer…", thinking: "The interviewer is thinking…" }[msg.stage] || "";
+    setStatus(text);
+  } else if (msg.type === "question") {
+    current = msg;
+    $("question").textContent = msg.text;
+    $("kind").textContent = KIND[msg.kind] || "";
+    $("kind").hidden = !KIND[msg.kind];
+    if (msg.progress && msg.progress.questions_planned) {
+      const n = Math.min(msg.progress.question_number, msg.progress.questions_planned);
+      $("counter").textContent = `Question ${n} of about ${msg.progress.questions_planned}`;
+      $("bar").style.width = `${Math.round(100 * (n - 1) / msg.progress.questions_planned)}%`;
+    }
+    setStatus("Press the microphone and answer when you are ready.");
+    $("record").disabled = false; $("replay").disabled = false;
+    if (started) speak(msg.text, msg.language);
+  } else if (msg.type === "transcript") {
+    $("transcript").style.display = "block";
+    $("transcript").textContent = `You said: “${msg.text}”`;
+  } else if (msg.type === "complete") {
+    finished = true;
+    $("question").textContent = msg.text;
+    $("kind").hidden = true; $("counter").textContent = ""; $("bar").style.width = "100%";
+    $("record").hidden = true; $("replay").hidden = true;
+    setStatus("The interview is complete. You can close this page.", "done");
+    if (started) speak(msg.text, msg.language);
+    $("start").disabled = false;
+  } else if (msg.type === "error") {
+    setStatus(msg.message, "error");
+    if (!finished) $("record").disabled = false;
+  }
+}
+
+async function toggleRecording() {
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  try {
+    stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    setStatus("Microphone access was refused. Allow the microphone in your browser and try again.", "error");
+    return;
+  }
+  speechSynthesis && speechSynthesis.cancel();
+  const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+  recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  chunks = [];
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = async () => {
+    clearInterval(timerId); $("timer").textContent = "";
+    $("record").classList.remove("on"); $("record").textContent = "Record"; $("record").setAttribute("aria-label", "Start recording");
+    $("record").disabled = true; $("replay").disabled = true;
+    const blob = new Blob(chunks, { type: recorder.mimeType });
+    if (blob.size < 1000) { setStatus("That was too short. Please try again.", "error"); $("record").disabled = false; return; }
+    ws.send(await blob.arrayBuffer());
+    setStatus("Sending your answer…");
+  };
+  recorder.start();
+  const t0 = Date.now();
+  $("record").classList.add("on"); $("record").textContent = "Stop"; $("record").setAttribute("aria-label", "Stop and send answer");
+  setStatus("Recording… press again when you have finished.");
+  timerId = setInterval(() => {
+    const s = Math.floor((Date.now() - t0) / 1000);
+    $("timer").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    if (s >= MAX_SECONDS) recorder.stop();
+  }, 250);
+}
+
+$("start").onclick = () => {
+  started = true;
+  $("intro").hidden = true; $("stage").hidden = false;
+  if (current) speak(current.text, current.language);
+  if (finished) speak($("question").textContent, "en-US");
+};
+$("record").onclick = toggleRecording;
+$("replay").onclick = () => current && speak(current.text, current.language);
+$("reconnect").onclick = () => { setStatus("Reconnecting…"); connect(); };
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => {};
+connect();
+</script>
+</body>
+</html>
