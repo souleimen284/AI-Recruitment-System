@@ -20,6 +20,7 @@ from openai import (
 from src.config import (
     GROQ_API_KEY,
     GROQ_MODEL,
+    LLM_REASONING_EFFORT,
     MAX_CV_CHARS_FOR_LLM,
     OPENROUTER_API_KEY,
     OPENROUTER_MODEL,
@@ -36,6 +37,32 @@ def _make_client(api_key: str, base_url: str) -> OpenAI | None:
     if not api_key or api_key.startswith("your_"):
         return None
     return OpenAI(api_key=api_key, base_url=base_url, timeout=60, max_retries=1)
+
+
+# Extra completion tokens reserved for a reasoning model's hidden thinking, so the
+# JSON answer is not cut off by the max_tokens limits the callers set for the answer.
+REASONING_TOKEN_BUDGET = 2048
+
+
+def is_reasoning_model(model: str) -> bool:
+    return str(model).startswith(("openai/gpt-oss", "gpt-oss", "qwen/qwen3"))
+
+
+def adapt_request(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Adjust a chat request for reasoning models: low effort, hidden reasoning, more tokens."""
+    if not is_reasoning_model(kwargs.get("model", "")):
+        return kwargs
+    adapted = dict(kwargs)
+    if "max_tokens" in adapted:
+        adapted["max_tokens"] = int(adapted["max_tokens"]) + REASONING_TOKEN_BUDGET
+    extra = dict(adapted.get("extra_body") or {})
+    if str(adapted["model"]).startswith(("openai/gpt-oss", "gpt-oss")):
+        adapted.setdefault("reasoning_effort", LLM_REASONING_EFFORT)
+        extra.setdefault("include_reasoning", False)
+    else:
+        extra.setdefault("reasoning_format", "hidden")
+    adapted["extra_body"] = extra
+    return adapted
 
 
 def _should_fall_back(exc: Exception) -> bool:
@@ -70,7 +97,7 @@ class FallbackLLMClient:
             )
         if self.primary is not None:
             try:
-                return self.primary.chat.completions.create(**kwargs)
+                return self.primary.chat.completions.create(**adapt_request(kwargs))
             except Exception as exc:
                 if self.fallback is None or not _should_fall_back(exc):
                     raise
@@ -78,7 +105,7 @@ class FallbackLLMClient:
         else:
             primary_error = None
 
-        fallback_kwargs = {**kwargs, "model": self.fallback_model}
+        fallback_kwargs = adapt_request({**kwargs, "model": self.fallback_model})
         try:
             return self.fallback.chat.completions.create(**fallback_kwargs)
         except APIStatusError as exc:

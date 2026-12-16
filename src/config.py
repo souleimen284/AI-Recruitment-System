@@ -30,7 +30,10 @@ def _env_int(name: str, default: int) -> int:
 
 GROQ_API_KEY = _env("GROQ_API_KEY", "")
 OPENROUTER_API_KEY = _env("OPENROUTER_API_KEY", "")
-GROQ_MODEL = _env("GROQ_MODEL", "llama-3.3-70b-versatile")
+# llama-3.3-70b-versatile was shut down by Groq on 2026-08-16; gpt-oss-120b is its recommended replacement.
+GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b")
+# Reasoning models (gpt-oss): how hard to think before answering (low | medium | high).
+LLM_REASONING_EFFORT = _env("LLM_REASONING_EFFORT", "low")
 OPENROUTER_MODEL = _env("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 EMBEDDING_MODEL = _env("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 

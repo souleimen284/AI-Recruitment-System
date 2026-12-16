@@ -10,7 +10,7 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - Extract structured candidate information from CV text.
 - Score candidates using two approaches:
   - local semantic similarity with `sentence-transformers`
-  - LLM reasoning with Groq/Llama 3.3 70B
+  - LLM reasoning with Groq (`openai/gpt-oss-120b`)
 - Rank candidates after the CV filtering stage.
 - Run a dynamic chatbot interview for shortlisted candidates.
 - Update final ranking after interview completion.
@@ -22,7 +22,7 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - Frontend demo: Streamlit
 - Database: SQLite with SQLAlchemy
 - LLM: Groq API using OpenAI-compatible client
-- LLM model: `llama-3.3-70b-versatile`
+- LLM model: `openai/gpt-oss-120b` (Groq shut down `llama-3.3-70b-versatile` on 2026-08-16; change it with `GROQ_MODEL`)
 - Fallback provider: OpenRouter (used automatically when Groq is rate-limited, down, or has no key)
 - Embeddings: `sentence-transformers/all-MiniLM-L6-v2`
 - PDF parsing: `pdfplumber`
@@ -332,7 +332,7 @@ would ignore everything after the first page. Chunking lets every section count.
 
 LLM reasoning:
 
-The structured CV and job description are sent to Groq/Llama. The model evaluates the candidate on:
+The structured CV and job description are sent to the Groq LLM. The model evaluates the candidate on:
 
 - technical skills
 - experience
@@ -373,7 +373,7 @@ This means the interview has more influence after the candidate reaches the shor
 
 ## Why Groq
 
-Groq was chosen because it provides very fast inference for Llama models using LPU hardware. For this project, Groq gives a practical free-tier way to use `llama-3.3-70b-versatile` without running a large model locally.
+Groq was chosen because it provides very fast inference on LPU hardware. For this project, Groq gives a practical free-tier way to use a large open model (`openai/gpt-oss-120b`) without running it locally. It is a reasoning model, so requests use `reasoning_effort=low` and hide the reasoning text (see `src/llm.py`).
 
 The project uses the OpenAI-compatible client pattern:
 

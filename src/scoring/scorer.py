@@ -152,7 +152,7 @@ def llm_reasoning_score(
     client: Any,
     model: str = GROQ_MODEL,
 ) -> dict[str, Any]:
-    """Ask Groq/Llama for dimension-level recruitment reasoning."""
+    """Ask the Groq LLM for dimension-level recruitment reasoning."""
     messages = [
         {"role": "system", "content": LLM_SCORING_SYSTEM_PROMPT},
         {
