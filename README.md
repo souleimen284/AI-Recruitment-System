@@ -10,7 +10,7 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - Extract structured candidate information from CV text.
 - Score candidates using two approaches:
   - local semantic similarity with `sentence-transformers`
-  - LLM reasoning with Groq/Llama 3.3 70B
+  - LLM reasoning with Groq (`openai/gpt-oss-120b`)
 - Rank candidates after the CV filtering stage.
 - Run a dynamic chatbot interview for shortlisted candidates.
 - Update final ranking after interview completion.
@@ -22,12 +22,12 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - Frontend demo: Streamlit
 - Database: SQLite with SQLAlchemy
 - LLM: Groq API using OpenAI-compatible client
-- LLM model: `llama-3.3-70b-versatile`
+- LLM model: `openai/gpt-oss-120b` (Groq shut down `llama-3.3-70b-versatile` on 2026-08-16; change it with `GROQ_MODEL`)
 - Fallback provider: OpenRouter (used automatically when Groq is rate-limited, down, or has no key)
 - Embeddings: `sentence-transformers/all-MiniLM-L6-v2`
 - PDF parsing: `pdfplumber`
 - DOCX parsing: `python-docx`
-- Chatbot orchestration: LangChain LCEL
+- Interview orchestration: LangGraph (state machine agent, see below)
 - Explainability charts: Plotly
 
 ## Architecture
@@ -71,12 +71,19 @@ src/
   api/main.py                  # Main FastAPI backend used by app.py
   parsers/cv_parser.py         # CV and job-description parsing
   scoring/scorer.py            # Semantic + LLM scoring engine
-  chatbot/interview_bot.py     # LangChain chatbot interview module
+  chatbot/interview_graph.py   # LangGraph interview agent: state, nodes, routing, stop policy
+  chatbot/interview_bot.py     # Runs one graph turn per API call + JSON persistence
+  chatbot/prompts.py           # Interview prompts and multilingual agent messages
   evaluation/explainer.py      # Bias audit, radar charts, metrics
+  samples.py                   # Loads the sample jobs and CVs for the UI
 
 data/
   uploads/                     # Uploaded CV files
   recruitment_api.db           # SQLite DB created at runtime
+
+samples/                       # 4 sample jobs + 16 fictional CVs for testing
+
+tests/                         # Interview agent tests (fake LLM, no API key needed)
 
 legacy/                        # Earlier prototype (app/ backend + streamlit_app.py), kept for reference
 ```
@@ -115,6 +122,40 @@ scoring, generic interview questions) so the demo does not crash.
 
 Other optional settings (see `.env.example`): `PASS_THRESHOLD` (default 60),
 `MAX_UPLOAD_MB` (default 10), `MAX_FOLLOW_UPS` (default 2), `API_DATABASE_URL`.
+
+## Sample Data For Testing
+
+`samples/` contains 4 job descriptions (`jobs.json`) and 16 fictional CVs (`samples/cvs/`,
+PDF and DOCX, in English, French and Arabic). All names and contact details are invented.
+
+| Sample job | Strong fit | Good fit | Partial fit |
+| --- | --- | --- | --- |
+| Senior Python Backend Developer | 01 Karim Mansour | 02 Leila Haddad | 03, 05, 08, 12, 14 |
+| Data Scientist NLP (French job ad) | 05 Amira Trabelsi | 06 Mehdi Jaziri | 07 (Arabic CV), 08 |
+| Frontend Developer (React / TypeScript) | 09 Ines Kallel | 10 Hatem Riahi | - (11 is weak) |
+| DevOps / Cloud Engineer | 12 Sami Ferchichi | 13 Walid Saidi | 01, 14 |
+
+CVs 15 (accountant) and 16 (sales manager) fit none of the jobs and should score low everywhere.
+
+In the app:
+
+- **Job Setup** has a "Sample jobs" panel: pick one and click *Create this job now*.
+- **Upload & Filter CVs** has a "Sample CVs" panel: upload all (or some) sample CVs in one
+  click. It also shows which CVs are expected to fit the selected sample job.
+
+To change or add samples, edit `samples/generate_samples.py` and run it
+(`pip install reportlab` first; it is only needed for generating the files).
+
+On Windows, `run_project.bat` starts the backend and the Streamlit app in two windows.
+
+## Run The Tests
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+The interview agent tests use a scripted fake LLM, so they need no API key or internet.
 
 ## Run The Project
 
@@ -174,9 +215,12 @@ POST /jobs/{job_id}/candidates/upload
 
 ### 3. Chatbot Interview
 
-Select a shortlisted candidate and start the chatbot interview. The bot generates targeted questions from the candidate CV and the job description.
-It can ask at most `MAX_FOLLOW_UPS` follow-up questions per interview (never a follow-up to a follow-up), so interviews always end.
-If an LLM call fails, the bot uses fallback questions / scores instead of crashing.
+Select a shortlisted candidate and start the chatbot interview. The interview is run by a
+LangGraph agent (see [Interview Agent](#interview-agent-langgraph)) that plans targeted questions
+from the CV and job description, rephrases questions the candidate does not understand, asks
+follow-ups on vague answers, and stops the interview early when the answers are consistently weak.
+The page shows a progress bar, the agent's graph, and, at the end, per-answer scores, strengths,
+concerns, and a log of every decision the agent took.
 
 The app calls:
 
@@ -207,6 +251,78 @@ The final ranking uses:
 GET /jobs/{job_id}/final-ranking
 ```
 
+## Interview Agent (LangGraph)
+
+The interview is a LangGraph state machine (`src/chatbot/interview_graph.py`). Each
+`/answer` call runs the graph for one turn; the graph ends whenever it needs the
+candidate to speak. Its state is plain JSON stored in `api_interview_sessions.state_json`,
+so interviews survive an API restart. Interviews saved by the older bot still load and continue.
+
+```mermaid
+graph TD;
+    START([start]) -. new interview .-> plan_interview;
+    START -. answer received .-> screen_answer;
+    plan_interview --> ask_question;
+    ask_question --> WAIT([wait for candidate]);
+    screen_answer -. needs LLM .-> evaluate_answer;
+    screen_answer -. rule hit: empty / stop / repeat? .-> record_answer;
+    evaluate_answer --> record_answer;
+    record_answer --> decide;
+    decide -. clarify or redirect .-> clarify;
+    decide -. vague answer .-> follow_up;
+    decide -. continue .-> next_question;
+    decide -. stop rule hit .-> end_early;
+    decide -. all questions done .-> final_evaluation;
+    clarify --> WAIT;
+    follow_up --> ask_question;
+    next_question --> ask_question;
+    end_early --> final_evaluation;
+    final_evaluation --> closing;
+    closing --> DONE([interview complete]);
+```
+
+| Node | What it does |
+| --- | --- |
+| `plan_interview` | LLM writes 5-7 questions (technical, behavioral, motivation) in the CV's language |
+| `ask_question` | Sends the current planned question or follow-up |
+| `screen_answer` | Fast rules, no LLM: empty answer, "I want to stop", "can you repeat?" (EN/FR/AR) |
+| `evaluate_answer` | LLM classifies intent (answer, clarification, off-topic, inappropriate, withdraw) and scores 0-10 |
+| `record_answer` | Stores the scored turn and updates counters |
+| `decide` | The agent's policy: picks the next action and logs the reason |
+| `clarify` | Rephrases the question, or steers an off-topic candidate back to it |
+| `follow_up` | One probing question for a promising but vague answer |
+| `next_question` | Moves to the next planned question |
+| `end_early` | Stops the interview |
+| `final_evaluation` | LLM report: score, impression, strengths, concerns |
+| `closing` | Closing message adapted to how the interview ended |
+
+**Decision policy** (`decide`, checked in this order; all limits configurable in `.env`):
+
+1. Candidate withdraws → stop, recommendation `hold` (a recruiter decides).
+2. Inappropriate or abusive message → stop, `reject`.
+3. Clarification request → rephrase the question (`INTERVIEW_MAX_CLARIFICATIONS` per question; asking again counts as a non-answer).
+4. `INTERVIEW_MAX_NON_ANSWERS` off-topic or empty replies → stop (`unresponsive`), `reject`.
+5. After `INTERVIEW_MIN_ANSWERS_BEFORE_STOP` answers, average below `INTERVIEW_EARLY_STOP_AVG`/10,
+   or `INTERVIEW_MAX_CONSECUTIVE_LOW` answers in a row scoring ≤ `INTERVIEW_LOW_SCORE` → stop (`poor_performance`), `reject`, score capped at 59.
+   Only genuine answers count here; off-topic replies are handled by rule 4.
+6. `INTERVIEW_MAX_TURNS` candidate messages → stop (safety net).
+7. Off-topic reply → ask the same question again once.
+8. Promising but vague answer → one follow-up (never a follow-up to a follow-up, at most `MAX_FOLLOW_UPS`).
+9. Otherwise the next question, or the final evaluation when all questions are done.
+
+**Scoring and language.** Each question is scored on the candidate's best answer to it, so a
+good answer to a follow-up makes up for a vague first answer. The interview language is detected
+from the CV (English, French or Arabic); if the candidate answers twice in a row in another
+language, the agent translates the remaining questions and continues in that language.
+
+**Rate limits.** Groq's free tier allows about 10 requests per minute for `openai/gpt-oss-120b`.
+When Groq answers "rate limit, try again in N s", the client waits that long and retries (up to
+`LLM_MAX_RATE_LIMIT_WAIT` seconds per request) instead of falling back immediately. Uploading many
+CVs at once (2 requests per CV) is therefore slower but still uses the real LLM.
+
+Without an API key the agent still works: fallback questions (in English, French or Arabic),
+length-based answer scores, and the same stop rules.
+
 ## How Scoring Works
 
 ### CV Filter Score
@@ -226,7 +342,7 @@ would ignore everything after the first page. Chunking lets every section count.
 
 LLM reasoning:
 
-The structured CV and job description are sent to Groq/Llama. The model evaluates the candidate on:
+The structured CV and job description are sent to the Groq LLM. The model evaluates the candidate on:
 
 - technical skills
 - experience
@@ -267,7 +383,7 @@ This means the interview has more influence after the candidate reaches the shor
 
 ## Why Groq
 
-Groq was chosen because it provides very fast inference for Llama models using LPU hardware. For this project, Groq gives a practical free-tier way to use `llama-3.3-70b-versatile` without running a large model locally.
+Groq was chosen because it provides very fast inference on LPU hardware. For this project, Groq gives a practical free-tier way to use a large open model (`openai/gpt-oss-120b`) without running it locally. It is a reasoning model, so requests use `reasoning_effort=low` and hide the reasoning text (see `src/llm.py`).
 
 The project uses the OpenAI-compatible client pattern:
 
@@ -297,6 +413,7 @@ POST /candidates/{candidate_id}/interview/start
 POST /candidates/{candidate_id}/interview/{session_id}/answer
 GET  /candidates/{candidate_id}/interview/{session_id}/report
 GET  /candidates/{candidate_id}/explain
+GET  /interview/graph                     # nodes/edges/mermaid of the interview agent
 ```
 
 ## Demo Job Description

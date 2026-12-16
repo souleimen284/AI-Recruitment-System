@@ -1,9 +1,11 @@
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import requests
 import streamlit as st
 
+from src.samples import MIME_TYPES, list_sample_cvs, load_sample_jobs, sample_job_for_title
 from src.evaluation.explainer import (
     EXPLAINABILITY_DISCLAIMER,
     build_radar_chart,
@@ -123,6 +125,7 @@ def sync_job_state(show_errors: bool = True) -> bool:
                 "messages": row.get("interview_messages") or [],
                 "complete": bool(row.get("interview_complete")),
                 "report": row.get("interview_report"),
+                "progress": row.get("interview_progress"),
             }
     st.session_state.candidates = candidates
     st.session_state.interviews = interviews
@@ -185,6 +188,8 @@ def page_job_setup() -> None:
                 f"with {len(st.session_state.candidates)} candidate(s)"
             )
 
+    show_sample_jobs()
+
     with st.form("job_setup_form"):
         title = st.text_input("Job title", value=st.session_state.job_title)
         description = st.text_area(
@@ -238,6 +243,108 @@ def page_job_setup() -> None:
         st.info(f"Active job: #{st.session_state.job_id} - {st.session_state.job_title}")
 
 
+def apply_job_to_state(job_id: int, title: str, description: str, skills: str, threshold: float) -> None:
+    st.session_state.job_id = job_id
+    st.session_state.job_title = title
+    st.session_state.job_description = description
+    st.session_state.required_skills = skills
+    st.session_state.pass_threshold = float(threshold)
+    reset_job_views()
+
+
+def show_sample_jobs() -> None:
+    """Ready-made job descriptions from samples/jobs.json, for quick testing."""
+    samples = load_sample_jobs()
+    if not samples:
+        return
+    with st.expander("Sample jobs (for testing)", expanded=not st.session_state.job_id):
+        titles = [job["title"] for job in samples]
+        title = st.selectbox("Sample job", titles, key="sample_job_pick")
+        job = samples[titles.index(title)]
+        st.caption(job["description"])
+        st.caption("Required skills: " + ", ".join(job.get("required_skills") or []))
+        left, right = st.columns(2)
+        if left.button("Create this job now", type="primary", key="sample_job_create"):
+            try:
+                result = request_json(
+                    "POST",
+                    "/jobs",
+                    json={
+                        "title": job["title"],
+                        "description": job["description"],
+                        "requirements": {"required_skills": job.get("required_skills") or []},
+                        "pass_threshold": job.get("pass_threshold", DEFAULT_THRESHOLD),
+                    },
+                )
+                apply_job_to_state(
+                    result["job_id"],
+                    job["title"],
+                    job["description"],
+                    ", ".join(job.get("required_skills") or []),
+                    result.get("pass_threshold", DEFAULT_THRESHOLD),
+                )
+                st.success(f"Job #{result['job_id']} created. Next: 'Upload & Filter CVs' to add the sample CVs.")
+            except requests.RequestException as exc:
+                st.error(f"Could not create job: {exc}")
+        if right.button("Only fill the form below", key="sample_job_fill"):
+            st.session_state.job_title = job["title"]
+            st.session_state.job_description = job["description"]
+            st.session_state.required_skills = ", ".join(job.get("required_skills") or [])
+            st.session_state.pass_threshold = float(job.get("pass_threshold", DEFAULT_THRESHOLD))
+            st.rerun()
+
+
+def process_uploads(items: list[tuple[str, bytes, str]]) -> None:
+    """Send CVs to the API one by one, with progress bars."""
+    overall_progress = st.progress(0)
+    status = st.empty()
+    per_file_progress = {name: st.progress(0, text=name) for name, _, _ in items}
+    for index, (name, content, mime) in enumerate(items, start=1):
+        status.write(f"Processing {name} ({index}/{len(items)})")
+        per_file_progress[name].progress(0.25, text=f"{name} - uploading")
+        try:
+            result = request_json(
+                "POST",
+                f"/jobs/{st.session_state.job_id}/candidates/upload",
+                files=[("files", (name, content, mime))],
+            )
+            duplicate = any(item.get("duplicate") for item in result)
+            label = "already uploaded (skipped)" if duplicate else "complete"
+            per_file_progress[name].progress(1.0, text=f"{name} - {label}")
+        except requests.RequestException as exc:
+            st.error(f"Failed to process {name}: {exc}")
+            per_file_progress[name].progress(1.0, text=f"{name} - failed")
+        overall_progress.progress(index / len(items))
+    status.write("Filtering complete")
+    st.session_state.bias_audit = None
+
+
+def show_sample_cvs() -> None:
+    """Upload the fictional CVs from samples/cvs/ without picking files by hand."""
+    paths = list_sample_cvs()
+    if not paths:
+        return
+    with st.expander(f"Sample CVs (for testing) - {len(paths)} available", expanded=not st.session_state.candidates):
+        sample_job = sample_job_for_title(st.session_state.job_title)
+        if sample_job and sample_job.get("expected"):
+            expected = sample_job["expected"]
+            lines = [
+                f"**{level.title()}:** " + ", ".join(Path(name).stem.split("_", 1)[1].replace("_", " ") for name in files)
+                for level, files in expected.items()
+                if files
+            ]
+            st.markdown("Expected fit for this sample job (everyone else should score low):  \n" + "  \n".join(lines))
+        names = [path.name for path in paths]
+        selected = st.multiselect("CVs to upload", names, default=names, key="sample_cv_pick")
+        st.caption("Each CV takes a few seconds (LLM parsing + scoring). Already uploaded CVs are skipped.")
+        if selected and st.button(f"Upload {len(selected)} sample CV(s)", type="primary", key="sample_cv_upload"):
+            items = []
+            for path in paths:
+                if path.name in selected:
+                    items.append((path.name, path.read_bytes(), MIME_TYPES[path.suffix.lower()]))
+            process_uploads(items)
+
+
 def page_upload_filter() -> None:
     st.title("Upload & Filter CVs")
     require_job()
@@ -248,29 +355,9 @@ def page_upload_filter() -> None:
         accept_multiple_files=True,
     )
     if files and st.button("Parse and score CVs", type="primary"):
-        overall_progress = st.progress(0)
-        status = st.empty()
-        per_file_progress = {file.name: st.progress(0, text=file.name) for file in files}
-        for index, file in enumerate(files, start=1):
-            status.write(f"Processing {file.name}")
-            per_file_progress[file.name].progress(0.25, text=f"{file.name} - uploading")
-            try:
-                result = request_json(
-                    "POST",
-                    f"/jobs/{st.session_state.job_id}/candidates/upload",
-                    files=[("files", (file.name, file.getvalue(), file.type))],
-                )
-                duplicate = any(item.get("duplicate") for item in result)
-                label = "already uploaded (skipped)" if duplicate else "complete"
-                per_file_progress[file.name].progress(1.0, text=f"{file.name} - {label}")
-                if duplicate:
-                    st.info(f"{file.name} was already uploaded for this job, so it was not scored again.")
-            except requests.RequestException as exc:
-                st.error(f"Failed to process {file.name}: {exc}")
-                per_file_progress[file.name].progress(1.0, text=f"{file.name} - failed")
-            overall_progress.progress(index / len(files))
-        status.write("Filtering complete")
-        st.session_state.bias_audit = None
+        process_uploads([(file.name, file.getvalue(), file.type) for file in files])
+
+    show_sample_cvs()
 
     sync_job_state()
 
@@ -315,7 +402,7 @@ def page_upload_filter() -> None:
             else "",
             subset=["Status"],
         )
-        st.dataframe(styled_table, use_container_width=True, hide_index=True)
+        st.dataframe(styled_table, width="stretch", hide_index=True)
 
         chart_data = table[["Name", "Score"]].set_index("Name")
         st.subheader("Score distribution")
@@ -328,6 +415,7 @@ def page_chatbot() -> None:
     st.title("Chatbot Interview")
     require_job()
     sync_job_state()
+    show_interview_graph()
 
     shortlist = sorted(
         [candidate for candidate in st.session_state.candidates if candidate.get("passed_filter")],
@@ -359,8 +447,20 @@ def page_chatbot() -> None:
                     st.error(f"Could not start interview: {exc}")
         return
 
+    progress = interview.get("progress") or {}
+    if not interview["complete"] and progress.get("questions_planned"):
+        number = min(progress["question_number"], progress["questions_planned"])
+        st.progress(
+            number / progress["questions_planned"],
+            text=f"Question {number} of {progress['questions_planned']} "
+            "(the agent may add follow-ups, rephrase, or stop early)",
+        )
+
     for message in interview["messages"]:
         with st.chat_message(message["role"]):
+            kind = message.get("kind")
+            if message["role"] == "assistant" and kind in MESSAGE_KIND_LABELS:
+                st.caption(MESSAGE_KIND_LABELS[kind])
             st.write(message["content"])
 
     if interview["complete"]:
@@ -382,6 +482,36 @@ def page_chatbot() -> None:
                 st.rerun()
             except requests.RequestException as exc:
                 st.error(f"Could not submit answer: {exc}")
+
+
+MESSAGE_KIND_LABELS = {
+    "follow_up": "Follow-up question",
+    "clarification": "Agent rephrased / redirected",
+    "closing": "Interview closed",
+}
+
+
+def show_interview_graph() -> None:
+    """Draw the LangGraph interview agent (nodes and routes) from the API."""
+    with st.expander("How the interview agent works (LangGraph)"):
+        try:
+            graph = request_json("GET", "/interview/graph")
+        except requests.RequestException as exc:
+            st.info(f"Graph not available: {exc}")
+            return
+        lines = ["digraph G {", "rankdir=TB;", 'node [shape=box, style="rounded,filled", fillcolor="#eef2ff", fontname="Helvetica"];']
+        for node in graph["nodes"]:
+            if node in {"__start__", "__end__"}:
+                lines.append(f'"{node}" [label="{node.strip("_").upper()}", shape=oval, fillcolor="#e2e8f0"];')
+        for edge in graph["edges"]:
+            style = "dashed" if edge["conditional"] else "solid"
+            lines.append(f'"{edge["source"]}" -> "{edge["target"]}" [style={style}];')
+        lines.append("}")
+        st.graphviz_chart("\n".join(lines))
+        st.caption(
+            "Dashed arrows are decisions. The `decide` node stops the interview early when answers are "
+            "consistently weak, the candidate is unresponsive or abusive, or the candidate withdraws."
+        )
 
 
 def page_dashboard() -> None:
@@ -409,7 +539,7 @@ def page_dashboard() -> None:
         return
 
     st.subheader("Candidate Rankings")
-    st.dataframe(consolidated, use_container_width=True, hide_index=True)
+    st.dataframe(consolidated, width="stretch", hide_index=True)
     csv_bytes = consolidated.to_csv(index=False).encode("utf-8")
     st.download_button(
         "Export Candidate Rankings to CSV",
@@ -468,10 +598,10 @@ def show_bias_audit() -> None:
     left, right = st.columns(2)
     with left:
         st.markdown("**By approximate name-origin bucket**")
-        st.dataframe(_stats_frame(audit.get("name_origin_stats", {})), use_container_width=True)
+        st.dataframe(_stats_frame(audit.get("name_origin_stats", {})), width="stretch")
     with right:
         st.markdown("**By education level**")
-        st.dataframe(_stats_frame(audit.get("education_level_stats", {})), use_container_width=True)
+        st.dataframe(_stats_frame(audit.get("education_level_stats", {})), width="stretch")
 
 
 def show_synthetic_evaluation() -> None:
@@ -558,12 +688,68 @@ def show_final_report(interview: dict[str, Any]) -> None:
         st.info("Interview complete. Final report is not loaded yet.")
         return
     st.subheader("Final report")
-    cols = st.columns(2)
+    if report.get("ended_early"):
+        st.warning(report.get("end_reason_label") or "The interview agent stopped this interview early.")
+    cols = st.columns(3)
     cols[0].metric("Chat score", report.get("final_chat_score", 0))
     cols[1].metric("Recommendation", str(report.get("recommendation", "hold")).title())
+    if report.get("questions_planned"):
+        cols[2].metric("Questions covered", f"{report.get('questions_covered', 0)} / {report['questions_planned']}")
     st.write(report.get("overall_impression", ""))
-    with st.expander("Questions and answers", expanded=True):
-        st.json(report.get("questions_answers", []))
+
+    strengths, concerns = report.get("strengths") or [], report.get("concerns") or []
+    if strengths or concerns:
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Strengths**")
+            for item in strengths:
+                st.markdown(f"- {item}")
+        with right:
+            st.markdown("**Concerns**")
+            for item in concerns:
+                st.markdown(f"- {item}")
+
+    scores = report.get("per_question_scores") or []
+    with st.expander("Answers and scores", expanded=True):
+        if scores and "score" in scores[0]:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Question": row.get("question"),
+                            "Type": row.get("type") or "",
+                            "Answer": row.get("answer"),
+                            "Score /10": row.get("score"),
+                            "Why": row.get("rationale"),
+                        }
+                        for row in scores
+                    ]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.json(report.get("questions_answers", []))
+
+    decisions = report.get("decisions") or []
+    if decisions:
+        with st.expander("Interview agent decisions"):
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Turn": d.get("turn"),
+                            "Intent": d.get("intent"),
+                            "Score /10": d.get("score"),
+                            "Action": d.get("action"),
+                            "Reason": d.get("reason"),
+                        }
+                        for d in decisions
+                    ]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
 
 
 def require_job() -> None:
@@ -607,7 +793,7 @@ def show_candidate_explanation_radar(candidates: list[dict[str, Any]]) -> None:
         breakdown = heuristic_candidate_breakdown(candidate_with_report)
     st.plotly_chart(
         build_radar_chart(breakdown, title=f"Score Breakdown: {candidate.get('name')}"),
-        use_container_width=True,
+        width="stretch",
     )
     with st.expander("Breakdown explanation"):
         st.write(breakdown["explanation"])
@@ -615,11 +801,32 @@ def show_candidate_explanation_radar(candidates: list[dict[str, Any]]) -> None:
 
 init_state()
 
+
+def show_llm_status() -> None:
+    """Check once per session whether real LLM calls work, so silent fallbacks are visible."""
+    if "llm_status" not in st.session_state or st.button("Re-check LLM", key="llm_recheck"):
+        try:
+            st.session_state.llm_status = request_json("GET", "/health", params={"check_llm": "true"})
+        except requests.RequestException as exc:
+            st.session_state.llm_status = {"api_down": True, "llm_error": str(exc)}
+    status = st.session_state.llm_status
+    if status.get("api_down"):
+        st.error("API not reachable. Is the backend running?")
+    elif status.get("llm_working"):
+        st.success("LLM: connected")
+    else:
+        st.warning(
+            "LLM not working: scores and interviews use simple fallbacks.\n\n"
+            f"Reason: {status.get('llm_error')}"
+        )
+
+
 with st.sidebar:
     st.title("CV Filtering")
     st.session_state.api_url = st.text_input("API URL", st.session_state.api_url)
     page = st.radio("Navigation", PAGES)
     st.divider()
+    show_llm_status()
     if st.session_state.job_id:
         st.caption(f"Active job #{st.session_state.job_id}")
     else:

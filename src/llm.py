@@ -5,6 +5,9 @@ but if Groq is rate-limited, down, or has no key, the same request is retried on
 OpenRouter (when OPENROUTER_API_KEY is set).
 """
 
+import logging
+import re
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,14 +23,66 @@ from openai import (
 from src.config import (
     GROQ_API_KEY,
     GROQ_MODEL,
+    LLM_MAX_RATE_LIMIT_WAIT,
+    LLM_REASONING_EFFORT,
     MAX_CV_CHARS_FOR_LLM,
     OPENROUTER_API_KEY,
     OPENROUTER_MODEL,
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 class LLMUnavailableError(RuntimeError):
     """Raised when no LLM provider is configured or reachable."""
+
+
+class LLMRateLimitedError(LLMUnavailableError):
+    """Still rate-limited after waiting LLM_MAX_RATE_LIMIT_WAIT seconds."""
+
+
+def retry_after_seconds(exc: Exception, default: float = 5.0) -> float:
+    """Seconds the provider asks us to wait: Retry-After header, else 'try again in 1m2.5s' text."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    try:
+        value = headers.get("retry-after")
+        if value is not None:
+            return max(0.5, float(value))
+    except (TypeError, ValueError):
+        pass
+    match = re.search(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", str(exc))
+    if match:
+        minutes = float(match.group(1) or 0)
+        amount = float(match.group(2))
+        seconds = amount / 1000 if match.group(3) == "ms" else amount
+        return max(0.5, minutes * 60 + seconds)
+    return default
+
+
+def _is_rate_limited(exc: Exception) -> bool:
+    return isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
+
+
+def call_with_rate_limit_wait(create: Any, kwargs: dict[str, Any], max_wait: float) -> Any:
+    """Call create(**kwargs); on HTTP 429 sleep as long as the provider asks, up to max_wait in total."""
+    waited = 0.0
+    while True:
+        try:
+            return create(**kwargs)
+        except Exception as exc:
+            if not _is_rate_limited(exc):
+                raise
+            delay = retry_after_seconds(exc) + 0.5
+            if waited + delay > max_wait:
+                raise LLMRateLimitedError(
+                    f"Rate limit still reached after waiting {waited:.0f}s. Free tiers allow few "
+                    "requests per minute; wait a minute or use a model with higher limits."
+                ) from exc
+            logger.info("LLM rate limit reached; waiting %.1fs before retrying", delay)
+            time.sleep(delay)
+            waited += delay
 
 
 def _make_client(api_key: str, base_url: str) -> OpenAI | None:
@@ -36,6 +91,32 @@ def _make_client(api_key: str, base_url: str) -> OpenAI | None:
     if not api_key or api_key.startswith("your_"):
         return None
     return OpenAI(api_key=api_key, base_url=base_url, timeout=60, max_retries=1)
+
+
+# Extra completion tokens reserved for a reasoning model's hidden thinking, so the
+# JSON answer is not cut off by the max_tokens limits the callers set for the answer.
+REASONING_TOKEN_BUDGET = 2048
+
+
+def is_reasoning_model(model: str) -> bool:
+    return str(model).startswith(("openai/gpt-oss", "gpt-oss", "qwen/qwen3"))
+
+
+def adapt_request(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Adjust a chat request for reasoning models: low effort, hidden reasoning, more tokens."""
+    if not is_reasoning_model(kwargs.get("model", "")):
+        return kwargs
+    adapted = dict(kwargs)
+    if "max_tokens" in adapted:
+        adapted["max_tokens"] = int(adapted["max_tokens"]) + REASONING_TOKEN_BUDGET
+    extra = dict(adapted.get("extra_body") or {})
+    if str(adapted["model"]).startswith(("openai/gpt-oss", "gpt-oss")):
+        adapted.setdefault("reasoning_effort", LLM_REASONING_EFFORT)
+        extra.setdefault("include_reasoning", False)
+    else:
+        extra.setdefault("reasoning_format", "hidden")
+    adapted["extra_body"] = extra
+    return adapted
 
 
 def _should_fall_back(exc: Exception) -> bool:
@@ -57,6 +138,7 @@ class FallbackLLMClient:
         self.primary = primary
         self.fallback = fallback
         self.fallback_model = fallback_model
+        self.max_rate_limit_wait = LLM_MAX_RATE_LIMIT_WAIT
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     @property
@@ -70,7 +152,15 @@ class FallbackLLMClient:
             )
         if self.primary is not None:
             try:
-                return self.primary.chat.completions.create(**kwargs)
+                return call_with_rate_limit_wait(
+                    self.primary.chat.completions.create,
+                    adapt_request(kwargs),
+                    self.max_rate_limit_wait,
+                )
+            except LLMRateLimitedError as exc:
+                if self.fallback is None:
+                    raise
+                primary_error = exc
             except Exception as exc:
                 if self.fallback is None or not _should_fall_back(exc):
                     raise
@@ -78,7 +168,7 @@ class FallbackLLMClient:
         else:
             primary_error = None
 
-        fallback_kwargs = {**kwargs, "model": self.fallback_model}
+        fallback_kwargs = adapt_request({**kwargs, "model": self.fallback_model})
         try:
             return self.fallback.chat.completions.create(**fallback_kwargs)
         except APIStatusError as exc:
@@ -116,3 +206,40 @@ def compact_cv_for_llm(cv: dict[str, Any]) -> dict[str, Any]:
         if raw_text:
             compact["cv_text_excerpt"] = raw_text[: MAX_CV_CHARS_FOR_LLM // 2]
     return compact
+
+
+def describe_llm_error(exc: Exception) -> str:
+    """Short, human-readable reason an LLM call failed (never includes the API key)."""
+    status = getattr(exc, "status_code", None)
+    if isinstance(exc, LLMRateLimitedError):
+        return str(exc)
+    if isinstance(exc, LLMUnavailableError):
+        return str(exc)
+    if isinstance(exc, AuthenticationError) or status == 401:
+        return "Invalid or revoked API key (HTTP 401). Create a new key at console.groq.com and put it in .env."
+    if isinstance(exc, RateLimitError) or status == 429:
+        return "Rate limit or quota reached (HTTP 429). Wait a minute or check your Groq usage limits."
+    if status == 403:
+        return "Access denied by the provider (HTTP 403)."
+    if status == 404:
+        return f"Model not found (HTTP 404). Check GROQ_MODEL in .env (currently {GROQ_MODEL})."
+    if isinstance(exc, (APIConnectionError, APITimeoutError)):
+        return "Cannot reach the LLM provider (network, firewall, proxy or VPN problem)."
+    text = str(exc).replace("\n", " ")
+    return f"{type(exc).__name__}: {text[:200]}"
+
+
+def check_llm() -> dict[str, Any]:
+    """Make one tiny real request so configuration problems show up immediately."""
+    if not groq_client.available:
+        return {"ok": False, "error": "No API key configured (GROQ_API_KEY in .env)."}
+    try:
+        groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[{"role": "user", "content": "Reply with OK."}],
+            max_tokens=2,
+            temperature=0,
+        )
+        return {"ok": True, "error": None}
+    except Exception as exc:
+        return {"ok": False, "error": describe_llm_error(exc)}

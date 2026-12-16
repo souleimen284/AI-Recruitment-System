@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from pathlib import Path
@@ -8,7 +9,11 @@ import pdfplumber
 from docx import Document
 from openai import APIStatusError, RateLimitError
 
+from src.llm import describe_llm_error
+
 from src.config import GROQ_MODEL, MAX_CV_CHARS_FOR_LLM
+
+logger = logging.getLogger(__name__)
 
 
 class CVParsingError(ValueError):
@@ -127,7 +132,8 @@ def parse_job_description(
             max_tokens=900,
         )
         return _normalize_job_payload(_load_json_object(content))
-    except Exception:
+    except Exception as exc:
+        logger.warning("LLM job parsing failed; using regex fallback: %s", describe_llm_error(exc))
         return regex_extract_job_description(job_description)
 
 
@@ -154,7 +160,8 @@ def extract_cv_json(
         payload = _normalize_cv_payload(_load_json_object(content))
         payload["raw_text"] = raw_text
         return payload
-    except Exception:
+    except Exception as exc:
+        logger.warning("LLM CV parsing failed; using regex fallback: %s", describe_llm_error(exc))
         return regex_extract_cv(raw_text)
 
 

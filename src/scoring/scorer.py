@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import time
 from functools import lru_cache
@@ -9,7 +10,9 @@ from openai import APIStatusError, RateLimitError
 from sentence_transformers import SentenceTransformer
 
 from src.config import EMBEDDING_MODEL, GROQ_MODEL, PASS_THRESHOLD
-from src.llm import compact_cv_for_llm
+from src.llm import compact_cv_for_llm, describe_llm_error
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_THRESHOLD = PASS_THRESHOLD
@@ -149,7 +152,7 @@ def llm_reasoning_score(
     client: Any,
     model: str = GROQ_MODEL,
 ) -> dict[str, Any]:
-    """Ask Groq/Llama for dimension-level recruitment reasoning."""
+    """Ask the Groq LLM for dimension-level recruitment reasoning."""
     messages = [
         {"role": "system", "content": LLM_SCORING_SYSTEM_PROMPT},
         {
@@ -170,7 +173,8 @@ def llm_reasoning_score(
             max_retries=3,
         )
         return _normalize_llm_payload(_load_json_object(content))
-    except Exception:
+    except Exception as exc:
+        logger.warning("LLM scoring failed; using fallback score: %s", describe_llm_error(exc))
         return fallback_llm_score(cv=cv, job_description=job_description)
 
 

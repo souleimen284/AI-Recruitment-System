@@ -30,7 +30,12 @@ def _env_int(name: str, default: int) -> int:
 
 GROQ_API_KEY = _env("GROQ_API_KEY", "")
 OPENROUTER_API_KEY = _env("OPENROUTER_API_KEY", "")
-GROQ_MODEL = _env("GROQ_MODEL", "llama-3.3-70b-versatile")
+# llama-3.3-70b-versatile was shut down by Groq on 2026-08-16; gpt-oss-120b is its recommended replacement.
+GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b")
+# Reasoning models (gpt-oss): how hard to think before answering (low | medium | high).
+LLM_REASONING_EFFORT = _env("LLM_REASONING_EFFORT", "low")
+# When the provider says "rate limit, try again in Ns", wait up to this many seconds in total per request.
+LLM_MAX_RATE_LIMIT_WAIT = _env_float("LLM_MAX_RATE_LIMIT_WAIT", 60.0)
 OPENROUTER_MODEL = _env("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 EMBEDDING_MODEL = _env("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 
@@ -43,6 +48,22 @@ PASS_THRESHOLD = _env_float("PASS_THRESHOLD", 60.0)
 MAX_UPLOAD_MB = _env_float("MAX_UPLOAD_MB", 10.0)
 # Maximum follow-up questions the interview bot may add to one interview.
 MAX_FOLLOW_UPS = _env_int("MAX_FOLLOW_UPS", 2)
+# --- Interview agent (LangGraph) policy -------------------------------------------
+# The agent may stop an interview early once at least this many answers were scored...
+INTERVIEW_MIN_ANSWERS_BEFORE_STOP = _env_int("INTERVIEW_MIN_ANSWERS_BEFORE_STOP", 3)
+# ...and the average answer score (0-10) is below this value.
+INTERVIEW_EARLY_STOP_AVG = _env_float("INTERVIEW_EARLY_STOP_AVG", 3.5)
+# An answer scoring at or below this (0-10) is "very weak"...
+INTERVIEW_LOW_SCORE = _env_float("INTERVIEW_LOW_SCORE", 2.0)
+# ...and this many very weak answers in a row also stops the interview.
+INTERVIEW_MAX_CONSECUTIVE_LOW = _env_int("INTERVIEW_MAX_CONSECUTIVE_LOW", 3)
+# Off-topic or empty answers allowed before the interview is stopped.
+INTERVIEW_MAX_NON_ANSWERS = _env_int("INTERVIEW_MAX_NON_ANSWERS", 3)
+# Times the agent will rephrase / redirect the same question.
+INTERVIEW_MAX_CLARIFICATIONS = _env_int("INTERVIEW_MAX_CLARIFICATIONS", 1)
+# Hard cap on candidate messages in one interview (safety net).
+INTERVIEW_MAX_TURNS = _env_int("INTERVIEW_MAX_TURNS", 20)
+
 # Characters of CV text sent to the LLM (keeps requests inside free-tier limits).
 MAX_CV_CHARS_FOR_LLM = _env_int("MAX_CV_CHARS_FOR_LLM", 12000)
 
