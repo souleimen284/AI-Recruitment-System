@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, func, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
-from src.chatbot.interview_bot import InterviewBot, InterviewState
+from src.chatbot.interview_bot import InterviewBot, convert_legacy_state
 from src.config import (
     API_DATABASE_URL,
     CORS_ORIGINS,
@@ -193,6 +193,7 @@ class CandidateDetail(BaseModel):
     interview_complete: bool
     interview_messages: list[dict[str, str]]
     interview_report: dict[str, Any] | None
+    interview_progress: dict[str, int] | None = None
 
 
 class ShortlistCandidate(BaseModel):
@@ -229,6 +230,12 @@ class InterviewAnswerResponse(BaseModel):
     next_question: str | None
     is_complete: bool
     follow_up: str | None
+    # What the interview agent said back: a question, follow-up, clarification or closing.
+    message: str | None = None
+    message_type: str | None = None
+    ended_early: bool = False
+    end_reason: str | None = None
+    progress: dict[str, int] | None = None
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -322,6 +329,20 @@ def bias_audit(job_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
         for candidate in candidates
     ]
     return run_bias_audit(rows)
+
+
+@app.get("/interview/graph")
+def interview_graph() -> dict[str, Any]:
+    """Structure of the LangGraph interview agent (for documentation / the UI diagram)."""
+    graph = InterviewBot(client=None).graph.get_graph()
+    return {
+        "nodes": [node_id for node_id in graph.nodes],
+        "edges": [
+            {"source": edge.source, "target": edge.target, "conditional": bool(edge.conditional)}
+            for edge in graph.edges
+        ],
+        "mermaid": graph.draw_mermaid(),
+    }
 
 
 @app.get("/evaluation/synthetic")
@@ -468,13 +489,12 @@ async def start_interview(
     record = InterviewSession(
         id=session_id,
         candidate_id=candidate.id,
-        state_json=_json_dumps(_state_to_dict(bot.state)),
+        state_json=_json_dumps(bot.to_dict()),
         is_complete=bool(snapshot["complete"]),
     )
     db.add(record)
     db.commit()
-    first_question = snapshot["next_question"]
-    return InterviewStartResponse(session_id=session_id, first_question=first_question)
+    return InterviewStartResponse(session_id=session_id, first_question=snapshot["message"] or "")
 
 
 @app.post(
@@ -493,21 +513,24 @@ async def answer_interview(
         raise HTTPException(status_code=409, detail="Interview is already complete")
     bot = _restore_bot(session, candidate)
 
-    before_index = bot.state.question_index if bot.state else 0
     result = await asyncio.to_thread(bot.answer, payload.answer)
-    follow_up = _follow_up_question(bot, before_index)
 
-    session.state_json = _json_dumps(_state_to_dict(bot.state))
-    session.is_complete = bool(result.get("recommendation") or result.get("complete"))
-    if session.is_complete:
-        session.final_report_json = _json_dumps(result)
-        _apply_interview_result(candidate, result)
+    session.state_json = _json_dumps(bot.to_dict())
+    session.is_complete = bool(result["complete"])
+    if session.is_complete and result.get("report"):
+        session.final_report_json = _json_dumps(result["report"])
+        _apply_interview_result(candidate, result["report"])
     db.commit()
 
     return InterviewAnswerResponse(
-        next_question=None if session.is_complete else result.get("next_question"),
+        next_question=result["next_question"],
         is_complete=session.is_complete,
-        follow_up=follow_up,
+        follow_up=result["follow_up"],
+        message=result["message"],
+        message_type=result["message_type"],
+        ended_early=result["ended_early"],
+        end_reason=result["end_reason"],
+        progress=result["progress"],
     )
 
 
@@ -621,14 +644,20 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
     )
     messages: list[dict[str, str]] = []
     report = None
+    progress = None
     if session is not None:
         state = _json_loads(session.state_json, {})
-        questions = state.get("questions_asked") or []
-        answers = state.get("answers_given") or []
-        for index, question in enumerate(questions):
-            messages.append({"role": "assistant", "content": question})
-            if index < len(answers):
-                messages.append({"role": "user", "content": answers[index]})
+        if "transcript" not in state:
+            state = convert_legacy_state(state)
+        messages = [
+            {"role": m["role"], "content": m["content"], "kind": m.get("kind") or ""}
+            for m in state.get("transcript", [])
+        ]
+        progress = {
+            "question_number": int(state.get("question_index") or 0) + 1,
+            "questions_planned": len(state.get("planned_questions") or []),
+            "answers_scored": len(state.get("turns") or []),
+        }
         report = _json_loads(session.final_report_json, None)
 
     return CandidateDetail(
@@ -651,53 +680,18 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
         interview_complete=bool(session.is_complete) if session else False,
         interview_messages=messages,
         interview_report=report,
+        interview_progress=progress,
     )
 
 
 def _restore_bot(session: InterviewSession, candidate: Candidate) -> InterviewBot:
-    state_data = _json_loads(session.state_json, {})
-    bot = InterviewBot(client=groq_client)
-    bot.state = InterviewState(
-        candidate_id=state_data.get("candidate_id"),
-        candidate_cv=state_data.get("candidate_cv") or _json_loads(candidate.parsed_cv_json, {}),
-        job_description=state_data.get("job_description") or _job_payload(candidate.job),
-        planned_questions=state_data.get("planned_questions") or [],
-        question_index=int(state_data.get("question_index") or 0),
-        questions_asked=state_data.get("questions_asked") or [],
-        answers_given=state_data.get("answers_given") or [],
-        per_question_scores=state_data.get("per_question_scores") or [],
-        complete=bool(state_data.get("complete")),
+    """Rebuild the interview agent from the state saved in the database."""
+    return InterviewBot.from_dict(
+        _json_loads(session.state_json, {}),
+        client=groq_client,
+        candidate_cv=_json_loads(candidate.parsed_cv_json, {}),
+        job_description=_job_payload(candidate.job),
     )
-    return bot
-
-
-def _state_to_dict(state: InterviewState | None) -> dict[str, Any]:
-    if state is None:
-        return {}
-    return {
-        "candidate_id": state.candidate_id,
-        "candidate_cv": state.candidate_cv,
-        "job_description": state.job_description,
-        "planned_questions": state.planned_questions,
-        "question_index": state.question_index,
-        "questions_asked": state.questions_asked,
-        "answers_given": state.answers_given,
-        "per_question_scores": state.per_question_scores,
-        "complete": state.complete,
-    }
-
-
-def _follow_up_question(bot: InterviewBot, before_index: int) -> str | None:
-    state = bot.state
-    if state is None:
-        return None
-    next_index = before_index + 1
-    if next_index >= len(state.planned_questions):
-        return None
-    next_question = state.planned_questions[next_index]
-    if next_question.get("type") == "follow_up":
-        return next_question.get("question")
-    return None
 
 
 def _apply_interview_result(candidate: Candidate, report: dict[str, Any]) -> None:

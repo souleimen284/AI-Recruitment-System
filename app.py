@@ -123,6 +123,7 @@ def sync_job_state(show_errors: bool = True) -> bool:
                 "messages": row.get("interview_messages") or [],
                 "complete": bool(row.get("interview_complete")),
                 "report": row.get("interview_report"),
+                "progress": row.get("interview_progress"),
             }
     st.session_state.candidates = candidates
     st.session_state.interviews = interviews
@@ -315,7 +316,7 @@ def page_upload_filter() -> None:
             else "",
             subset=["Status"],
         )
-        st.dataframe(styled_table, use_container_width=True, hide_index=True)
+        st.dataframe(styled_table, width="stretch", hide_index=True)
 
         chart_data = table[["Name", "Score"]].set_index("Name")
         st.subheader("Score distribution")
@@ -328,6 +329,7 @@ def page_chatbot() -> None:
     st.title("Chatbot Interview")
     require_job()
     sync_job_state()
+    show_interview_graph()
 
     shortlist = sorted(
         [candidate for candidate in st.session_state.candidates if candidate.get("passed_filter")],
@@ -359,8 +361,20 @@ def page_chatbot() -> None:
                     st.error(f"Could not start interview: {exc}")
         return
 
+    progress = interview.get("progress") or {}
+    if not interview["complete"] and progress.get("questions_planned"):
+        number = min(progress["question_number"], progress["questions_planned"])
+        st.progress(
+            number / progress["questions_planned"],
+            text=f"Question {number} of {progress['questions_planned']} "
+            "(the agent may add follow-ups, rephrase, or stop early)",
+        )
+
     for message in interview["messages"]:
         with st.chat_message(message["role"]):
+            kind = message.get("kind")
+            if message["role"] == "assistant" and kind in MESSAGE_KIND_LABELS:
+                st.caption(MESSAGE_KIND_LABELS[kind])
             st.write(message["content"])
 
     if interview["complete"]:
@@ -382,6 +396,36 @@ def page_chatbot() -> None:
                 st.rerun()
             except requests.RequestException as exc:
                 st.error(f"Could not submit answer: {exc}")
+
+
+MESSAGE_KIND_LABELS = {
+    "follow_up": "Follow-up question",
+    "clarification": "Agent rephrased / redirected",
+    "closing": "Interview closed",
+}
+
+
+def show_interview_graph() -> None:
+    """Draw the LangGraph interview agent (nodes and routes) from the API."""
+    with st.expander("How the interview agent works (LangGraph)"):
+        try:
+            graph = request_json("GET", "/interview/graph")
+        except requests.RequestException as exc:
+            st.info(f"Graph not available: {exc}")
+            return
+        lines = ["digraph G {", "rankdir=TB;", 'node [shape=box, style="rounded,filled", fillcolor="#eef2ff", fontname="Helvetica"];']
+        for node in graph["nodes"]:
+            if node in {"__start__", "__end__"}:
+                lines.append(f'"{node}" [label="{node.strip("_").upper()}", shape=oval, fillcolor="#e2e8f0"];')
+        for edge in graph["edges"]:
+            style = "dashed" if edge["conditional"] else "solid"
+            lines.append(f'"{edge["source"]}" -> "{edge["target"]}" [style={style}];')
+        lines.append("}")
+        st.graphviz_chart("\n".join(lines))
+        st.caption(
+            "Dashed arrows are decisions. The `decide` node stops the interview early when answers are "
+            "consistently weak, the candidate is unresponsive or abusive, or the candidate withdraws."
+        )
 
 
 def page_dashboard() -> None:
@@ -409,7 +453,7 @@ def page_dashboard() -> None:
         return
 
     st.subheader("Candidate Rankings")
-    st.dataframe(consolidated, use_container_width=True, hide_index=True)
+    st.dataframe(consolidated, width="stretch", hide_index=True)
     csv_bytes = consolidated.to_csv(index=False).encode("utf-8")
     st.download_button(
         "Export Candidate Rankings to CSV",
@@ -468,10 +512,10 @@ def show_bias_audit() -> None:
     left, right = st.columns(2)
     with left:
         st.markdown("**By approximate name-origin bucket**")
-        st.dataframe(_stats_frame(audit.get("name_origin_stats", {})), use_container_width=True)
+        st.dataframe(_stats_frame(audit.get("name_origin_stats", {})), width="stretch")
     with right:
         st.markdown("**By education level**")
-        st.dataframe(_stats_frame(audit.get("education_level_stats", {})), use_container_width=True)
+        st.dataframe(_stats_frame(audit.get("education_level_stats", {})), width="stretch")
 
 
 def show_synthetic_evaluation() -> None:
@@ -558,12 +602,68 @@ def show_final_report(interview: dict[str, Any]) -> None:
         st.info("Interview complete. Final report is not loaded yet.")
         return
     st.subheader("Final report")
-    cols = st.columns(2)
+    if report.get("ended_early"):
+        st.warning(report.get("end_reason_label") or "The interview agent stopped this interview early.")
+    cols = st.columns(3)
     cols[0].metric("Chat score", report.get("final_chat_score", 0))
     cols[1].metric("Recommendation", str(report.get("recommendation", "hold")).title())
+    if report.get("questions_planned"):
+        cols[2].metric("Questions covered", f"{report.get('questions_covered', 0)} / {report['questions_planned']}")
     st.write(report.get("overall_impression", ""))
-    with st.expander("Questions and answers", expanded=True):
-        st.json(report.get("questions_answers", []))
+
+    strengths, concerns = report.get("strengths") or [], report.get("concerns") or []
+    if strengths or concerns:
+        left, right = st.columns(2)
+        with left:
+            st.markdown("**Strengths**")
+            for item in strengths:
+                st.markdown(f"- {item}")
+        with right:
+            st.markdown("**Concerns**")
+            for item in concerns:
+                st.markdown(f"- {item}")
+
+    scores = report.get("per_question_scores") or []
+    with st.expander("Answers and scores", expanded=True):
+        if scores and "score" in scores[0]:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Question": row.get("question"),
+                            "Type": row.get("type") or "",
+                            "Answer": row.get("answer"),
+                            "Score /10": row.get("score"),
+                            "Why": row.get("rationale"),
+                        }
+                        for row in scores
+                    ]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
+        else:
+            st.json(report.get("questions_answers", []))
+
+    decisions = report.get("decisions") or []
+    if decisions:
+        with st.expander("Interview agent decisions"):
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Turn": d.get("turn"),
+                            "Intent": d.get("intent"),
+                            "Score /10": d.get("score"),
+                            "Action": d.get("action"),
+                            "Reason": d.get("reason"),
+                        }
+                        for d in decisions
+                    ]
+                ),
+                width="stretch",
+                hide_index=True,
+            )
 
 
 def require_job() -> None:
@@ -607,7 +707,7 @@ def show_candidate_explanation_radar(candidates: list[dict[str, Any]]) -> None:
         breakdown = heuristic_candidate_breakdown(candidate_with_report)
     st.plotly_chart(
         build_radar_chart(breakdown, title=f"Score Breakdown: {candidate.get('name')}"),
-        use_container_width=True,
+        width="stretch",
     )
     with st.expander("Breakdown explanation"):
         st.write(breakdown["explanation"])
