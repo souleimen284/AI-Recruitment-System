@@ -41,7 +41,12 @@ class FakeLLM:
             raise ConnectionError("LLM down")
         if "interview designer" in system:
             self.calls.append("plan")
-            payload = {"language": "English", "questions": PLANNED}
+            self.plan_prompt = user
+            payload = {"questions": PLANNED}
+        elif "Translate each interview question" in system:
+            self.calls.append("translate")
+            questions = json.loads(user.split("QUESTIONS:\n", 1)[1])
+            payload = {"questions": [f"[FR] {q}" for q in questions]}
         elif "interview evaluator" in system:
             self.calls.append("evaluate")
             answer = user.split("CANDIDATE'S LATEST MESSAGE:\n", 1)[1]
@@ -62,7 +67,8 @@ class FakeLLM:
 
     @staticmethod
     def _evaluate(answer: str) -> dict:
-        base = {"intent": "answer", "needs_follow_up": False, "follow_up_question": None, "rationale": "scripted"}
+        base = {"intent": "answer", "needs_follow_up": False, "follow_up_question": None, "rationale": "scripted",
+                "answer_language": "fr" if "[fr]" in answer else "en"}
         if answer.startswith("GOOD"):
             return {**base, "answer_score": 8}
         if answer.startswith("WEAK"):
@@ -269,3 +275,72 @@ def test_empty_answers_are_non_answers(text):
     snap = bot.answer(text)
     assert snap["message_type"] == "clarification"
     assert bot.state["non_answer_count"] == 1
+
+
+def test_interview_language_comes_from_the_cv_not_the_llm():
+    llm = FakeLLM()
+    bot = make_bot(llm)
+    start(bot)
+    assert "INTERVIEW LANGUAGE: English" in llm.plan_prompt
+    assert bot.state["language"] == "en"
+
+
+def test_switches_language_when_candidate_keeps_answering_in_another_one():
+    llm = FakeLLM()
+    bot = make_bot(llm)
+    start(bot)
+    snap = bot.answer("GOOD [fr] j'ai construit des API avec FastAPI")
+    assert snap["message"] == "Planned question 2?"  # one answer is not enough to switch
+    snap = bot.answer("GOOD [fr] nous utilisions PostgreSQL et Docker en production")
+    assert snap["message"] == "[FR] Planned question 3?"
+    assert bot.state["language"] == "fr"
+    assert bot.state["decisions"][-1]["action"] == "switch_language"
+    while not snap["complete"]:
+        snap = bot.answer("GOOD [fr] réponse détaillée avec un exemple concret")
+    assert snap["message"] == MESSAGES["closing_complete"]["fr"]
+
+
+def test_good_follow_up_answer_counts_for_the_question():
+    bot = make_bot()
+    start(bot)
+    bot.answer("VAGUE answer")
+    bot.answer("GOOD concrete example after the follow-up")
+    from src.chatbot.interview_graph import question_scores
+    scores = question_scores(bot.state["turns"])
+    assert len(scores) == 1 and scores[0]["score"] == 8
+
+
+def test_rate_limit_waits_as_long_as_the_provider_asks(monkeypatch):
+    import httpx
+    import openai
+    from src import llm
+
+    slept = []
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    request = httpx.Request("POST", "https://api.groq.com/x")
+
+    def limited(message="Please try again in 6s."):
+        return openai.RateLimitError(message, response=httpx.Response(429, request=request), body=None)
+
+    calls = {"n": 0}
+
+    def create(**_):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise limited()
+        return "ok"
+
+    assert llm.call_with_rate_limit_wait(create, {}, max_wait=60) == "ok"
+    assert slept == [6.5, 6.5]
+
+    def always_limited(**_):
+        raise limited("Please try again in 40s.")
+
+    with pytest.raises(llm.LLMRateLimitedError):
+        llm.call_with_rate_limit_wait(always_limited, {}, max_wait=60)
+
+
+@pytest.mark.parametrize("text,seconds", [("try again in 6s.", 6), ("try again in 1m2.5s", 62.5), ("try again in 250ms", 0.5)])
+def test_retry_after_parsing(text, seconds):
+    from src.llm import retry_after_seconds
+    assert retry_after_seconds(Exception(text)) == seconds

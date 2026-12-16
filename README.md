@@ -310,6 +310,16 @@ graph TD;
 8. Promising but vague answer → one follow-up (never a follow-up to a follow-up, at most `MAX_FOLLOW_UPS`).
 9. Otherwise the next question, or the final evaluation when all questions are done.
 
+**Scoring and language.** Each question is scored on the candidate's best answer to it, so a
+good answer to a follow-up makes up for a vague first answer. The interview language is detected
+from the CV (English, French or Arabic); if the candidate answers twice in a row in another
+language, the agent translates the remaining questions and continues in that language.
+
+**Rate limits.** Groq's free tier allows about 10 requests per minute for `openai/gpt-oss-120b`.
+When Groq answers "rate limit, try again in N s", the client waits that long and retries (up to
+`LLM_MAX_RATE_LIMIT_WAIT` seconds per request) instead of falling back immediately. Uploading many
+CVs at once (2 requests per CV) is therefore slower but still uses the real LLM.
+
 Without an API key the agent still works: fallback questions (in English, French or Arabic),
 length-based answer scores, and the same stop rules.
 

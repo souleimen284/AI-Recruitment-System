@@ -34,6 +34,8 @@ OPENROUTER_API_KEY = _env("OPENROUTER_API_KEY", "")
 GROQ_MODEL = _env("GROQ_MODEL", "openai/gpt-oss-120b")
 # Reasoning models (gpt-oss): how hard to think before answering (low | medium | high).
 LLM_REASONING_EFFORT = _env("LLM_REASONING_EFFORT", "low")
+# When the provider says "rate limit, try again in Ns", wait up to this many seconds in total per request.
+LLM_MAX_RATE_LIMIT_WAIT = _env_float("LLM_MAX_RATE_LIMIT_WAIT", 60.0)
 OPENROUTER_MODEL = _env("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 EMBEDDING_MODEL = _env("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 

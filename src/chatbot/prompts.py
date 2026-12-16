@@ -13,8 +13,8 @@ Question mix:
 - Order questions from warm-up to harder ones, and finish with motivation.
 
 Language rule:
-- Detect the main language of the CV (French, English, or Arabic).
-- Write every question in that language.
+- Write every question in the INTERVIEW LANGUAGE given in the user message, even if the CV
+  mentions other languages or the candidate's country uses another language.
 
 Quality rules:
 - Ask concise, interview-ready questions, one topic per question.
@@ -25,7 +25,6 @@ Quality rules:
 
 Required JSON schema:
 {
-  "language": "English",
   "questions": [
     {"type": "technical", "competency": "", "question": ""}
   ]
@@ -40,7 +39,10 @@ Read the current question and the candidate's latest message, then classify and 
 intent (choose one):
 - "answer": the candidate genuinely tries to answer the question (even if the answer is weak or "I don't know").
 - "clarification_request": the candidate asks what the question means or asks you to repeat or rephrase it.
-- "off_topic": the message does not address the question (unrelated text, jokes, gibberish, copy-pasted noise).
+- "off_topic": the message is unrelated to the question (another subject, jokes, gibberish, pasted noise).
+  A short, weak, evasive or partial answer that is still ABOUT the question is NOT off_topic:
+  it is "answer" with a low score. "I don't know", "I would ask a colleague" and
+  "I only used Excel, not FastAPI" are answers.
 - "inappropriate": insults, harassment, discriminatory or abusive language.
 - "withdraw": the candidate clearly says they want to stop the interview or are no longer interested.
 
@@ -53,8 +55,9 @@ answer_score (0-10, only meaningful for intent "answer"; use 0 otherwise):
 
 needs_follow_up: true only when the answer is promising but vague, incomplete, or contradicts the CV,
 so one short follow-up question would reveal real information. Otherwise false.
-follow_up_question: one concise follow-up in the same language as the interview, or null.
+follow_up_question: one concise follow-up in the language the candidate is answering in, or null.
 rationale: one short recruiter-facing sentence.
+answer_language: language of the candidate's message: "en", "fr" or "ar".
 
 Rules:
 - Be fair to French, English, and Arabic answers; do not penalize grammar unless it blocks meaning.
@@ -67,7 +70,8 @@ Required JSON schema:
   "answer_score": 0,
   "needs_follow_up": false,
   "follow_up_question": null,
-  "rationale": ""
+  "rationale": "",
+  "answer_language": "en"
 }
 """.strip()
 
@@ -83,6 +87,8 @@ You are a senior recruiter writing the final evaluation of a chatbot interview.
 
 Use the structured CV, the job description, every question and answer, the per-answer scores,
 and how the interview ended (it may have been stopped early by the interview agent).
+When a follow-up answer fixes a vague first answer, judge that question on the better answer:
+a follow-up is a second chance, not a second penalty.
 
 Return:
 - interview_score: integer 0-100 reflecting the answers actually given
@@ -170,3 +176,11 @@ FALLBACK_QUESTIONS = {
         ("motivation", "motivation", "لماذا يهمك هذا المنصب ومؤسستنا؟"),
     ],
 }
+
+TRANSLATION_SYSTEM_PROMPT = """
+Translate each interview question into the target language. Keep technical terms (FastAPI,
+Docker, SQL...) and names unchanged. Keep the same order and the same number of questions.
+Respond ONLY in valid JSON: {"questions": ["", ""]}
+""".strip()
+
+LANGUAGE_NAMES = {"en": "English", "fr": "French", "ar": "Arabic"}

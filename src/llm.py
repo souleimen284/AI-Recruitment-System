@@ -5,6 +5,9 @@ but if Groq is rate-limited, down, or has no key, the same request is retried on
 OpenRouter (when OPENROUTER_API_KEY is set).
 """
 
+import logging
+import re
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,6 +23,7 @@ from openai import (
 from src.config import (
     GROQ_API_KEY,
     GROQ_MODEL,
+    LLM_MAX_RATE_LIMIT_WAIT,
     LLM_REASONING_EFFORT,
     MAX_CV_CHARS_FOR_LLM,
     OPENROUTER_API_KEY,
@@ -27,8 +31,58 @@ from src.config import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 class LLMUnavailableError(RuntimeError):
     """Raised when no LLM provider is configured or reachable."""
+
+
+class LLMRateLimitedError(LLMUnavailableError):
+    """Still rate-limited after waiting LLM_MAX_RATE_LIMIT_WAIT seconds."""
+
+
+def retry_after_seconds(exc: Exception, default: float = 5.0) -> float:
+    """Seconds the provider asks us to wait: Retry-After header, else 'try again in 1m2.5s' text."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    try:
+        value = headers.get("retry-after")
+        if value is not None:
+            return max(0.5, float(value))
+    except (TypeError, ValueError):
+        pass
+    match = re.search(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", str(exc))
+    if match:
+        minutes = float(match.group(1) or 0)
+        amount = float(match.group(2))
+        seconds = amount / 1000 if match.group(3) == "ms" else amount
+        return max(0.5, minutes * 60 + seconds)
+    return default
+
+
+def _is_rate_limited(exc: Exception) -> bool:
+    return isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
+
+
+def call_with_rate_limit_wait(create: Any, kwargs: dict[str, Any], max_wait: float) -> Any:
+    """Call create(**kwargs); on HTTP 429 sleep as long as the provider asks, up to max_wait in total."""
+    waited = 0.0
+    while True:
+        try:
+            return create(**kwargs)
+        except Exception as exc:
+            if not _is_rate_limited(exc):
+                raise
+            delay = retry_after_seconds(exc) + 0.5
+            if waited + delay > max_wait:
+                raise LLMRateLimitedError(
+                    f"Rate limit still reached after waiting {waited:.0f}s. Free tiers allow few "
+                    "requests per minute; wait a minute or use a model with higher limits."
+                ) from exc
+            logger.info("LLM rate limit reached; waiting %.1fs before retrying", delay)
+            time.sleep(delay)
+            waited += delay
 
 
 def _make_client(api_key: str, base_url: str) -> OpenAI | None:
@@ -84,6 +138,7 @@ class FallbackLLMClient:
         self.primary = primary
         self.fallback = fallback
         self.fallback_model = fallback_model
+        self.max_rate_limit_wait = LLM_MAX_RATE_LIMIT_WAIT
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     @property
@@ -97,7 +152,15 @@ class FallbackLLMClient:
             )
         if self.primary is not None:
             try:
-                return self.primary.chat.completions.create(**adapt_request(kwargs))
+                return call_with_rate_limit_wait(
+                    self.primary.chat.completions.create,
+                    adapt_request(kwargs),
+                    self.max_rate_limit_wait,
+                )
+            except LLMRateLimitedError as exc:
+                if self.fallback is None:
+                    raise
+                primary_error = exc
             except Exception as exc:
                 if self.fallback is None or not _should_fall_back(exc):
                     raise
@@ -148,6 +211,8 @@ def compact_cv_for_llm(cv: dict[str, Any]) -> dict[str, Any]:
 def describe_llm_error(exc: Exception) -> str:
     """Short, human-readable reason an LLM call failed (never includes the API key)."""
     status = getattr(exc, "status_code", None)
+    if isinstance(exc, LLMRateLimitedError):
+        return str(exc)
     if isinstance(exc, LLMUnavailableError):
         return str(exc)
     if isinstance(exc, AuthenticationError) or status == 401:

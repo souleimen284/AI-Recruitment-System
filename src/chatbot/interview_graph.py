@@ -48,8 +48,10 @@ from src.chatbot.prompts import (
     END_REASON_LABELS,
     FALLBACK_QUESTIONS,
     FINAL_EVALUATION_SYSTEM_PROMPT,
+    LANGUAGE_NAMES,
     MESSAGES,
     QUESTION_GENERATION_SYSTEM_PROMPT,
+    TRANSLATION_SYSTEM_PROMPT,
 )
 from src.llm import compact_cv_for_llm
 
@@ -84,6 +86,7 @@ class InterviewGraphState(TypedDict, total=False):
     follow_ups_used: int
     non_answer_count: int
     consecutive_low: int
+    language_streak: dict[str, Any] | None  # {"lang": "fr", "count": 2}: answers in another language
     # per-turn scratch
     evaluation: dict[str, Any] | None
     next_action: str | None
@@ -164,6 +167,7 @@ def fallback_evaluation(answer: str) -> dict[str, Any]:
         "needs_follow_up": False,
         "follow_up_question": None,
         "rationale": "Automatic evaluation unavailable (LLM error); length-based placeholder score.",
+        "answer_language": detect_language(answer) if words >= 6 else None,
         "source": "fallback",
     }
 
@@ -247,6 +251,7 @@ class InterviewGraph:
                     {
                         "role": "user",
                         "content": (
+                            f"INTERVIEW LANGUAGE: {LANGUAGE_NAMES[language]}\n\n"
                             "STRUCTURED CV:\n"
                             f"{json.dumps(compact_cv_for_llm(cv), ensure_ascii=False)}\n\n"
                             "JOB DESCRIPTION:\n"
@@ -258,7 +263,6 @@ class InterviewGraph:
                 temperature=0.3,
             )
             questions = normalize_questions(payload)
-            language = language_code(payload.get("language")) or language
         except Exception as exc:
             logger.warning("Question generation failed; using fallback questions: %s", exc)
         if len(questions) < 5:
@@ -276,6 +280,7 @@ class InterviewGraph:
             "follow_ups_used": 0,
             "non_answer_count": 0,
             "consecutive_low": 0,
+            "language_streak": None,
             "complete": False,
             "ended_early": False,
             "end_reason": None,
@@ -369,6 +374,12 @@ class InterviewGraph:
         # Weak-answer streak only tracks genuine answers; off-topic/empty replies have their own counter.
         if intent == "answer":
             updates["consecutive_low"] = state.get("consecutive_low", 0) + 1 if score <= self.policy.low_score else 0
+            updates["language_streak"] = _next_language_streak(
+                state.get("language_streak"),
+                state.get("language") or "en",
+                evaluation.get("answer_language"),
+                turn["answer"],
+            )
         updates["non_answer_count"] = state.get("non_answer_count", 0) + (intent in {"off_topic", "non_answer"})
         return updates
 
@@ -398,7 +409,7 @@ class InterviewGraph:
         intent = evaluation.get("intent", "answer")
         current = state.get("current") or {}
         # Performance is judged on genuine answers only (non-answers are handled by rule 3).
-        scores = [float(turn["score"]) for turn in state.get("turns", []) if turn.get("intent") == "answer"]
+        scores = [q["score"] for q in question_scores(state.get("turns", [])) if q["answered"]]
         user_messages = sum(1 for message in state.get("transcript", []) if message["role"] == "user")
 
         # 1. Hard stops.
@@ -422,7 +433,7 @@ class InterviewGraph:
             if average < p.early_stop_avg:
                 return (
                     "end_early",
-                    f"Average answer score {average:.1f}/10 after {len(scores)} answers is below {p.early_stop_avg:g}.",
+                    f"Average score {average:.1f}/10 over {len(scores)} answered questions is below {p.early_stop_avg:g}.",
                     "poor_performance",
                 )
         if state.get("consecutive_low", 0) >= p.max_consecutive_low:
@@ -493,7 +504,52 @@ class InterviewGraph:
 
     def next_question(self, state: InterviewGraphState) -> dict[str, Any]:
         index = state.get("question_index", 0) + 1
-        return {"question_index": index, "current": {**state["planned_questions"][index], "index": index}}
+        updates: dict[str, Any] = {"question_index": index}
+        planned = list(state["planned_questions"])
+        streak = state.get("language_streak") or {}
+        if streak.get("count", 0) >= 2 and streak.get("lang") in LANGUAGE_NAMES:
+            # The candidate keeps answering in another language: continue in theirs.
+            target = streak["lang"]
+            translated = self._translate([q["question"] for q in planned[index:]], target)
+            if translated:
+                for offset, text in enumerate(translated):
+                    planned[index + offset] = {**planned[index + offset], "question": text}
+                updates.update(planned_questions=planned, language=target, language_streak=None)
+                updates["decisions"] = [
+                    *state.get("decisions", []),
+                    {
+                        "turn": sum(1 for m in state.get("transcript", []) if m["role"] == "user"),
+                        "question_index": index,
+                        "intent": None,
+                        "score": None,
+                        "action": "switch_language",
+                        "reason": f"The candidate answers in {LANGUAGE_NAMES[target]}; continuing in that language.",
+                    },
+                ]
+        updates["current"] = {**planned[index], "index": index}
+        return updates
+
+    def _translate(self, questions: list[str], target: str) -> list[str] | None:
+        if not questions:
+            return None
+        try:
+            payload = self._llm_json(
+                [
+                    {"role": "system", "content": TRANSLATION_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": f"TARGET LANGUAGE: {LANGUAGE_NAMES[target]}\n\nQUESTIONS:\n"
+                        + json.dumps(questions, ensure_ascii=False),
+                    },
+                ],
+                max_tokens=1200,
+                temperature=0.1,
+            )
+        except Exception as exc:
+            logger.warning("Question translation failed; keeping the original language: %s", exc)
+            return None
+        translated = [str(q).strip() for q in payload.get("questions") or [] if str(q).strip()]
+        return translated if len(translated) == len(questions) else None
 
     def end_early(self, state: InterviewGraphState) -> dict[str, Any]:
         return {"ended_early": True}
@@ -502,8 +558,8 @@ class InterviewGraph:
         turns = state.get("turns", [])
         end_reason = state.get("end_reason") or "completed"
         ended_early = end_reason in EARLY_STOP_REASONS
-        scores = [float(turn["score"]) for turn in turns]
-        average_score = round(statistics.mean(scores) * 10) if scores else 0
+        per_question = question_scores(turns)
+        average_score = round(statistics.mean(q["score"] for q in per_question) * 10) if per_question else 0
 
         result = {"interview_score": average_score, "overall_impression": "", "strengths": [], "concerns": []}
         if not turns:
@@ -522,6 +578,8 @@ class InterviewGraph:
                                 f"{_json_or_text(state.get('job_description'))}\n\n"
                                 "ANSWERS WITH SCORES (0-10):\n"
                                 f"{json.dumps(_turns_for_llm(turns), ensure_ascii=False)}\n\n"
+                                "SCORE PER QUESTION (best answer incl. follow-up, 0-10):\n"
+                                f"{json.dumps([q['score'] for q in per_question])}\n\n"
                                 "HOW THE INTERVIEW ENDED:\n"
                                 f"{END_REASON_LABELS.get(end_reason, end_reason)} "
                                 f"({len(_covered(turns))} of {len(state.get('planned_questions', []))} planned questions covered)"
@@ -561,6 +619,8 @@ class InterviewGraph:
             "end_reason_label": END_REASON_LABELS.get(end_reason, end_reason),
             "questions_planned": len(state.get("planned_questions", [])),
             "questions_covered": len(_covered(turns)),
+            "question_scores": per_question,
+            "language": state.get("language"),
             "questions_answers": [{"question": t["question"], "answer": t["answer"]} for t in turns],
             "per_question_scores": [
                 {
@@ -677,6 +737,7 @@ def normalize_evaluation(payload: dict[str, Any]) -> dict[str, Any]:
         "needs_follow_up": bool(needs_follow_up) and intent == "answer",
         "follow_up_question": str(follow_up).strip() if follow_up and str(follow_up).strip().lower() != "null" else None,
         "rationale": str(payload.get("rationale") or "").strip(),
+        "answer_language": language_code(payload.get("answer_language")),
         "source": "llm",
     }
 
@@ -743,6 +804,31 @@ def load_json_object(content: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("LLM response must be a JSON object")
     return payload
+
+
+def question_scores(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One score per question: the best genuine answer to it or its follow-up (0 if none)."""
+    groups: dict[Any, dict[str, Any]] = {}
+    for position, turn in enumerate(turns):
+        key = turn.get("index") if turn.get("index") is not None else f"turn-{position}"
+        group = groups.setdefault(key, {"index": turn.get("index"), "question": turn.get("question", ""),
+                                        "score": 0.0, "answered": False})
+        if turn.get("intent") == "answer":
+            group["score"] = max(group["score"], float(turn.get("score") or 0)) if group["answered"] else float(turn.get("score") or 0)
+            group["answered"] = True
+    return list(groups.values())
+
+
+def _next_language_streak(
+    streak: dict[str, Any] | None, interview_language: str, answer_language: str | None, answer: str
+) -> dict[str, Any] | None:
+    if not answer_language or len(answer.split()) < 4:
+        return streak  # too short to tell; keep the current streak
+    if answer_language == interview_language:
+        return None
+    if streak and streak.get("lang") == answer_language:
+        return {"lang": answer_language, "count": streak.get("count", 0) + 1}
+    return {"lang": answer_language, "count": 1}
 
 
 def _covered(turns: list[dict[str, Any]]) -> set[Any]:
