@@ -1,0 +1,125 @@
+[
+  {
+    "key": "python_backend",
+    "title": "Senior Python Backend Developer",
+    "description": "We are hiring a Senior Python Developer with 3+ years of FastAPI experience to build production APIs for our machine learning platform. You will design REST APIs, work with PostgreSQL and SQLAlchemy, containerise services with Docker, integrate ML models into production pipelines, write automated tests, and collaborate with data scientists to deploy reliable ML workflows. Experience with CI/CD and cloud deployment is a plus.",
+    "required_skills": [
+      "Python",
+      "FastAPI",
+      "SQL",
+      "PostgreSQL",
+      "Docker",
+      "ML pipelines",
+      "REST APIs",
+      "Testing"
+    ],
+    "pass_threshold": 60,
+    "language": "en",
+    "expected": {
+      "strong": [
+        "01_Karim_Mansour_Senior_Python_Backend.pdf"
+      ],
+      "good": [
+        "02_Leila_Haddad_Python_Django_Developer.pdf"
+      ],
+      "partial": [
+        "03_Yassine_Gharbi_Developpeur_Python_Junior.pdf",
+        "05_Amira_Trabelsi_Ingenieure_NLP.pdf",
+        "08_Omar_Chaabane_AI_Research_Intern.docx",
+        "12_Sami_Ferchichi_DevOps_Engineer.pdf",
+        "14_Hela_Dridi_Backend_Developer_Java.pdf"
+      ],
+      "weak": [
+        "04_Nour_Ben_Ali_Data_Analyst_to_Developer.docx"
+      ]
+    }
+  },
+  {
+    "key": "nlp_data_scientist",
+    "title": "Data Scientist NLP (H/F)",
+    "description": "Nous recherchons un(e) Data Scientist spécialisé(e) en traitement automatique du langage (NLP) pour analyser des documents en français, anglais et arabe. Missions : entraîner et évaluer des modèles de classification et d'extraction d'information, utiliser des modèles transformers (BERT, CamemBERT, AraBERT), construire des pipelines de données en Python, présenter les résultats aux équipes métier. Profil : Master ou ingénieur en data science, 2 ans d'expérience minimum, maîtrise de Python, scikit-learn, PyTorch et SQL.",
+    "required_skills": [
+      "Python",
+      "NLP",
+      "Transformers",
+      "PyTorch",
+      "scikit-learn",
+      "SQL",
+      "Model evaluation"
+    ],
+    "pass_threshold": 60,
+    "language": "fr",
+    "expected": {
+      "strong": [
+        "05_Amira_Trabelsi_Ingenieure_NLP.pdf"
+      ],
+      "good": [
+        "06_Mehdi_Jaziri_Data_Scientist.pdf"
+      ],
+      "partial": [
+        "07_Salma_Bouazizi_Arabic_ML_Student.docx",
+        "08_Omar_Chaabane_AI_Research_Intern.docx"
+      ],
+      "weak": [
+        "04_Nour_Ben_Ali_Data_Analyst_to_Developer.docx"
+      ]
+    }
+  },
+  {
+    "key": "frontend_react",
+    "title": "Frontend Developer (React / TypeScript)",
+    "description": "Join our product team as a Frontend Developer. You will build responsive web interfaces with React and TypeScript, consume REST APIs, manage state, write unit and end-to-end tests, and work closely with designers to deliver accessible, fast user experiences. 2+ years of professional React experience required; Next.js and design-system experience are a plus.",
+    "required_skills": [
+      "React",
+      "TypeScript",
+      "JavaScript",
+      "CSS",
+      "REST APIs",
+      "Testing",
+      "Accessibility"
+    ],
+    "pass_threshold": 60,
+    "language": "en",
+    "expected": {
+      "strong": [
+        "09_Ines_Kallel_Senior_React_Developer.pdf"
+      ],
+      "good": [
+        "10_Hatem_Riahi_Developpeur_Front_Vue.pdf"
+      ],
+      "partial": [],
+      "weak": [
+        "11_Rania_Mejri_Graphic_Designer.pdf"
+      ]
+    }
+  },
+  {
+    "key": "devops_cloud",
+    "title": "DevOps / Cloud Engineer",
+    "description": "We need a DevOps Engineer to run and automate our cloud infrastructure. Responsibilities: manage Kubernetes clusters, write infrastructure as code with Terraform, build CI/CD pipelines (GitHub Actions or GitLab CI), monitor services with Prometheus and Grafana, and improve security and reliability on AWS. 3+ years of experience with Linux, Docker and at least one major cloud provider required.",
+    "required_skills": [
+      "Kubernetes",
+      "Docker",
+      "Terraform",
+      "AWS",
+      "CI/CD",
+      "Linux",
+      "Monitoring"
+    ],
+    "pass_threshold": 60,
+    "language": "en",
+    "expected": {
+      "strong": [
+        "12_Sami_Ferchichi_DevOps_Engineer.pdf"
+      ],
+      "good": [
+        "13_Walid_Saidi_Administrateur_Systemes.docx"
+      ],
+      "partial": [
+        "01_Karim_Mansour_Senior_Python_Backend.pdf",
+        "14_Hela_Dridi_Backend_Developer_Java.pdf"
+      ],
+      "weak": []
+    }
+  }
+]

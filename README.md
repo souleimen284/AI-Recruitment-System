@@ -75,10 +75,13 @@ src/
   chatbot/interview_bot.py     # Runs one graph turn per API call + JSON persistence
   chatbot/prompts.py           # Interview prompts and multilingual agent messages
   evaluation/explainer.py      # Bias audit, radar charts, metrics
+  samples.py                   # Loads the sample jobs and CVs for the UI
 
 data/
   uploads/                     # Uploaded CV files
   recruitment_api.db           # SQLite DB created at runtime
+
+samples/                       # 4 sample jobs + 16 fictional CVs for testing
 
 tests/                         # Interview agent tests (fake LLM, no API key needed)
 
@@ -119,6 +122,31 @@ scoring, generic interview questions) so the demo does not crash.
 
 Other optional settings (see `.env.example`): `PASS_THRESHOLD` (default 60),
 `MAX_UPLOAD_MB` (default 10), `MAX_FOLLOW_UPS` (default 2), `API_DATABASE_URL`.
+
+## Sample Data For Testing
+
+`samples/` contains 4 job descriptions (`jobs.json`) and 16 fictional CVs (`samples/cvs/`,
+PDF and DOCX, in English, French and Arabic). All names and contact details are invented.
+
+| Sample job | Strong fit | Good fit | Partial fit |
+| --- | --- | --- | --- |
+| Senior Python Backend Developer | 01 Karim Mansour | 02 Leila Haddad | 03, 05, 08, 12, 14 |
+| Data Scientist NLP (French job ad) | 05 Amira Trabelsi | 06 Mehdi Jaziri | 07 (Arabic CV), 08 |
+| Frontend Developer (React / TypeScript) | 09 Ines Kallel | 10 Hatem Riahi | - (11 is weak) |
+| DevOps / Cloud Engineer | 12 Sami Ferchichi | 13 Walid Saidi | 01, 14 |
+
+CVs 15 (accountant) and 16 (sales manager) fit none of the jobs and should score low everywhere.
+
+In the app:
+
+- **Job Setup** has a "Sample jobs" panel: pick one and click *Create this job now*.
+- **Upload & Filter CVs** has a "Sample CVs" panel: upload all (or some) sample CVs in one
+  click. It also shows which CVs are expected to fit the selected sample job.
+
+To change or add samples, edit `samples/generate_samples.py` and run it
+(`pip install reportlab` first; it is only needed for generating the files).
+
+On Windows, `run_project.bat` starts the backend and the Streamlit app in two windows.
 
 ## Run The Tests
 

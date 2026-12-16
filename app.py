@@ -1,9 +1,11 @@
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import requests
 import streamlit as st
 
+from src.samples import MIME_TYPES, list_sample_cvs, load_sample_jobs, sample_job_for_title
 from src.evaluation.explainer import (
     EXPLAINABILITY_DISCLAIMER,
     build_radar_chart,
@@ -186,6 +188,8 @@ def page_job_setup() -> None:
                 f"with {len(st.session_state.candidates)} candidate(s)"
             )
 
+    show_sample_jobs()
+
     with st.form("job_setup_form"):
         title = st.text_input("Job title", value=st.session_state.job_title)
         description = st.text_area(
@@ -239,6 +243,108 @@ def page_job_setup() -> None:
         st.info(f"Active job: #{st.session_state.job_id} - {st.session_state.job_title}")
 
 
+def apply_job_to_state(job_id: int, title: str, description: str, skills: str, threshold: float) -> None:
+    st.session_state.job_id = job_id
+    st.session_state.job_title = title
+    st.session_state.job_description = description
+    st.session_state.required_skills = skills
+    st.session_state.pass_threshold = float(threshold)
+    reset_job_views()
+
+
+def show_sample_jobs() -> None:
+    """Ready-made job descriptions from samples/jobs.json, for quick testing."""
+    samples = load_sample_jobs()
+    if not samples:
+        return
+    with st.expander("Sample jobs (for testing)", expanded=not st.session_state.job_id):
+        titles = [job["title"] for job in samples]
+        title = st.selectbox("Sample job", titles, key="sample_job_pick")
+        job = samples[titles.index(title)]
+        st.caption(job["description"])
+        st.caption("Required skills: " + ", ".join(job.get("required_skills") or []))
+        left, right = st.columns(2)
+        if left.button("Create this job now", type="primary", key="sample_job_create"):
+            try:
+                result = request_json(
+                    "POST",
+                    "/jobs",
+                    json={
+                        "title": job["title"],
+                        "description": job["description"],
+                        "requirements": {"required_skills": job.get("required_skills") or []},
+                        "pass_threshold": job.get("pass_threshold", DEFAULT_THRESHOLD),
+                    },
+                )
+                apply_job_to_state(
+                    result["job_id"],
+                    job["title"],
+                    job["description"],
+                    ", ".join(job.get("required_skills") or []),
+                    result.get("pass_threshold", DEFAULT_THRESHOLD),
+                )
+                st.success(f"Job #{result['job_id']} created. Next: 'Upload & Filter CVs' to add the sample CVs.")
+            except requests.RequestException as exc:
+                st.error(f"Could not create job: {exc}")
+        if right.button("Only fill the form below", key="sample_job_fill"):
+            st.session_state.job_title = job["title"]
+            st.session_state.job_description = job["description"]
+            st.session_state.required_skills = ", ".join(job.get("required_skills") or [])
+            st.session_state.pass_threshold = float(job.get("pass_threshold", DEFAULT_THRESHOLD))
+            st.rerun()
+
+
+def process_uploads(items: list[tuple[str, bytes, str]]) -> None:
+    """Send CVs to the API one by one, with progress bars."""
+    overall_progress = st.progress(0)
+    status = st.empty()
+    per_file_progress = {name: st.progress(0, text=name) for name, _, _ in items}
+    for index, (name, content, mime) in enumerate(items, start=1):
+        status.write(f"Processing {name} ({index}/{len(items)})")
+        per_file_progress[name].progress(0.25, text=f"{name} - uploading")
+        try:
+            result = request_json(
+                "POST",
+                f"/jobs/{st.session_state.job_id}/candidates/upload",
+                files=[("files", (name, content, mime))],
+            )
+            duplicate = any(item.get("duplicate") for item in result)
+            label = "already uploaded (skipped)" if duplicate else "complete"
+            per_file_progress[name].progress(1.0, text=f"{name} - {label}")
+        except requests.RequestException as exc:
+            st.error(f"Failed to process {name}: {exc}")
+            per_file_progress[name].progress(1.0, text=f"{name} - failed")
+        overall_progress.progress(index / len(items))
+    status.write("Filtering complete")
+    st.session_state.bias_audit = None
+
+
+def show_sample_cvs() -> None:
+    """Upload the fictional CVs from samples/cvs/ without picking files by hand."""
+    paths = list_sample_cvs()
+    if not paths:
+        return
+    with st.expander(f"Sample CVs (for testing) - {len(paths)} available", expanded=not st.session_state.candidates):
+        sample_job = sample_job_for_title(st.session_state.job_title)
+        if sample_job and sample_job.get("expected"):
+            expected = sample_job["expected"]
+            lines = [
+                f"**{level.title()}:** " + ", ".join(Path(name).stem.split("_", 1)[1].replace("_", " ") for name in files)
+                for level, files in expected.items()
+                if files
+            ]
+            st.markdown("Expected fit for this sample job (everyone else should score low):  \n" + "  \n".join(lines))
+        names = [path.name for path in paths]
+        selected = st.multiselect("CVs to upload", names, default=names, key="sample_cv_pick")
+        st.caption("Each CV takes a few seconds (LLM parsing + scoring). Already uploaded CVs are skipped.")
+        if selected and st.button(f"Upload {len(selected)} sample CV(s)", type="primary", key="sample_cv_upload"):
+            items = []
+            for path in paths:
+                if path.name in selected:
+                    items.append((path.name, path.read_bytes(), MIME_TYPES[path.suffix.lower()]))
+            process_uploads(items)
+
+
 def page_upload_filter() -> None:
     st.title("Upload & Filter CVs")
     require_job()
@@ -249,29 +355,9 @@ def page_upload_filter() -> None:
         accept_multiple_files=True,
     )
     if files and st.button("Parse and score CVs", type="primary"):
-        overall_progress = st.progress(0)
-        status = st.empty()
-        per_file_progress = {file.name: st.progress(0, text=file.name) for file in files}
-        for index, file in enumerate(files, start=1):
-            status.write(f"Processing {file.name}")
-            per_file_progress[file.name].progress(0.25, text=f"{file.name} - uploading")
-            try:
-                result = request_json(
-                    "POST",
-                    f"/jobs/{st.session_state.job_id}/candidates/upload",
-                    files=[("files", (file.name, file.getvalue(), file.type))],
-                )
-                duplicate = any(item.get("duplicate") for item in result)
-                label = "already uploaded (skipped)" if duplicate else "complete"
-                per_file_progress[file.name].progress(1.0, text=f"{file.name} - {label}")
-                if duplicate:
-                    st.info(f"{file.name} was already uploaded for this job, so it was not scored again.")
-            except requests.RequestException as exc:
-                st.error(f"Failed to process {file.name}: {exc}")
-                per_file_progress[file.name].progress(1.0, text=f"{file.name} - failed")
-            overall_progress.progress(index / len(files))
-        status.write("Filtering complete")
-        st.session_state.bias_audit = None
+        process_uploads([(file.name, file.getvalue(), file.type) for file in files])
+
+    show_sample_cvs()
 
     sync_job_state()
 
