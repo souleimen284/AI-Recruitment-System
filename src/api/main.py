@@ -28,7 +28,7 @@ from src.evaluation.explainer import (
     generate_candidate_breakdown,
     run_bias_audit,
 )
-from src.llm import groq_client
+from src.llm import check_llm, groq_client
 from src.parsers.cv_parser import CVParsingError, parse_cv_file
 from src.scoring.scorer import score_candidate
 
@@ -247,8 +247,14 @@ def get_db() -> Generator[Session, None, None]:
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
-    return {"status": "ok", "llm_configured": groq_client.available}
+def health(check_llm_call: bool = Query(default=False, alias="check_llm")) -> dict[str, Any]:
+    """With ?check_llm=true, makes one tiny real LLM request and reports whether it works."""
+    result: dict[str, Any] = {"status": "ok", "llm_configured": groq_client.available}
+    if check_llm_call:
+        llm = check_llm()
+        result["llm_working"] = llm["ok"]
+        result["llm_error"] = llm["error"]
+    return result
 
 
 @app.post("/jobs", response_model=JobCreated)

@@ -801,11 +801,32 @@ def show_candidate_explanation_radar(candidates: list[dict[str, Any]]) -> None:
 
 init_state()
 
+
+def show_llm_status() -> None:
+    """Check once per session whether real LLM calls work, so silent fallbacks are visible."""
+    if "llm_status" not in st.session_state or st.button("Re-check LLM", key="llm_recheck"):
+        try:
+            st.session_state.llm_status = request_json("GET", "/health", params={"check_llm": "true"})
+        except requests.RequestException as exc:
+            st.session_state.llm_status = {"api_down": True, "llm_error": str(exc)}
+    status = st.session_state.llm_status
+    if status.get("api_down"):
+        st.error("API not reachable. Is the backend running?")
+    elif status.get("llm_working"):
+        st.success("LLM: connected")
+    else:
+        st.warning(
+            "LLM not working: scores and interviews use simple fallbacks.\n\n"
+            f"Reason: {status.get('llm_error')}"
+        )
+
+
 with st.sidebar:
     st.title("CV Filtering")
     st.session_state.api_url = st.text_input("API URL", st.session_state.api_url)
     page = st.radio("Navigation", PAGES)
     st.divider()
+    show_llm_status()
     if st.session_state.job_id:
         st.caption(f"Active job #{st.session_state.job_id}")
     else:

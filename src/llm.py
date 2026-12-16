@@ -116,3 +116,38 @@ def compact_cv_for_llm(cv: dict[str, Any]) -> dict[str, Any]:
         if raw_text:
             compact["cv_text_excerpt"] = raw_text[: MAX_CV_CHARS_FOR_LLM // 2]
     return compact
+
+
+def describe_llm_error(exc: Exception) -> str:
+    """Short, human-readable reason an LLM call failed (never includes the API key)."""
+    status = getattr(exc, "status_code", None)
+    if isinstance(exc, LLMUnavailableError):
+        return str(exc)
+    if isinstance(exc, AuthenticationError) or status == 401:
+        return "Invalid or revoked API key (HTTP 401). Create a new key at console.groq.com and put it in .env."
+    if isinstance(exc, RateLimitError) or status == 429:
+        return "Rate limit or quota reached (HTTP 429). Wait a minute or check your Groq usage limits."
+    if status == 403:
+        return "Access denied by the provider (HTTP 403)."
+    if status == 404:
+        return f"Model not found (HTTP 404). Check GROQ_MODEL in .env (currently {GROQ_MODEL})."
+    if isinstance(exc, (APIConnectionError, APITimeoutError)):
+        return "Cannot reach the LLM provider (network, firewall, proxy or VPN problem)."
+    text = str(exc).replace("\n", " ")
+    return f"{type(exc).__name__}: {text[:200]}"
+
+
+def check_llm() -> dict[str, Any]:
+    """Make one tiny real request so configuration problems show up immediately."""
+    if not groq_client.available:
+        return {"ok": False, "error": "No API key configured (GROQ_API_KEY in .env)."}
+    try:
+        groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[{"role": "user", "content": "Reply with OK."}],
+            max_tokens=2,
+            temperature=0,
+        )
+        return {"ok": True, "error": None}
+    except Exception as exc:
+        return {"ok": False, "error": describe_llm_error(exc)}
