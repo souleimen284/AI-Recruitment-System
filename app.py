@@ -467,6 +467,8 @@ def page_chatbot() -> None:
 
     if interview["complete"]:
         show_final_report(interview)
+        if interview.get("via_invitation"):
+            show_proctoring(candidate_id)
         return
 
     if interview.get("via_invitation"):
@@ -476,6 +478,7 @@ def page_chatbot() -> None:
         )
         if st.button("Refresh transcript"):
             st.rerun()
+        show_proctoring(candidate_id)
         return
 
     answer = st.chat_input("Candidate answer")
@@ -495,9 +498,39 @@ def page_chatbot() -> None:
                 st.error(f"Could not submit answer: {exc}")
 
 
+def show_proctoring(candidate_id: int) -> None:
+    """Webcam recording and integrity signals of a voice interview, for human review."""
+    try:
+        data = request_json("GET", f"/candidates/{candidate_id}/proctoring")
+    except requests.RequestException:
+        return
+    st.subheader("Recording and integrity")
+    st.caption(data.get("note", ""))
+    flags = data.get("flags") or []
+    if flags:
+        st.warning("Points to review:\n\n" + "\n".join(f"- {flag}" for flag in flags))
+    else:
+        st.success("No integrity flags.")
+    consent = data.get("consent_at")
+    st.caption(f"Candidate consented to recording at {consent} (UTC)." if consent else "No recording consent yet.")
+    for recording in data.get("recordings") or []:
+        size_mb = recording["bytes"] / 1_000_000
+        st.markdown(f"**Recording** ({size_mb:.1f} MB)")
+        st.video(api_url(recording["url"]))
+    events = data.get("events") or []
+    if events:
+        with st.expander(f"Integrity events ({len(events)})"):
+            st.dataframe(
+                pd.DataFrame([{"Time (UTC)": e["at"], "Event": e["label"], "Detail": e["detail"]} for e in events]),
+                width="stretch",
+                hide_index=True,
+            )
+
+
 MESSAGE_KIND_LABELS = {
     "follow_up": "Follow-up question",
     "clarification": "Agent rephrased / redirected",
+    "nudge": "Interviewer nudge (candidate was silent)",
     "closing": "Interview closed",
 }
 

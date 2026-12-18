@@ -80,11 +80,25 @@ class Invitation(Base):
     # sent -> opened -> in_progress -> completed
     status: Mapped[str] = mapped_column(String(20), default="sent")
     session_id: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    # When the candidate agreed to be recorded (camera + microphone) and monitored.
+    consent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     opened_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
 
     candidate: Mapped["Candidate"] = relationship()
+
+
+class ProctorEvent(Base):
+    """Integrity signal from the candidate page (tab switch, no face, ...). Reviewed by a human."""
+
+    __tablename__ = "api_proctor_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    invitation_id: Mapped[int] = mapped_column(ForeignKey("api_invitations.id"), index=True)
+    event: Mapped[str] = mapped_column(String(40))
+    detail: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 if DATABASE_URL.startswith("sqlite:///"):
@@ -117,6 +131,9 @@ NEW_COLUMNS = {
     },
     "api_jobs": {
         "pass_threshold": "FLOAT",
+    },
+    "api_invitations": {
+        "consent_at": "DATETIME",
     },
 }
 

@@ -33,6 +33,9 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - Interview orchestration: LangGraph (state machine agent, see below)
 - Explainability charts: Plotly
 - Speech-to-text: OpenAI Whisper (`whisper-large-v3-turbo`) through Groq
+- AI interviewer voice: Piper neural TTS (free, runs locally; English, French, Arabic)
+- Turn-taking: Silero VAD in the browser (`@ricky0123/vad-web`)
+- Proctoring: webcam recording (MediaRecorder) and face check (MediaPipe Face Detector)
 - Real-time interview channel: FastAPI WebSocket
 - Reverse proxy: nginx (Docker)
 
@@ -79,7 +82,8 @@ src/
   api/common.py                # Helpers shared by the HTTP API and the voice interview
   api/voice.py                 # Invitations, mailbox, candidate page, WebSocket voice interview
   speech.py                    # Whisper speech-to-text through Groq
-  web/interview.html           # Candidate interview page (recording, questions read aloud)
+  tts.py                       # Interviewer voice: Piper (local) / Groq Orpheus / browser
+  web/interview.html           # Candidate page: AI voice, hands-free turn-taking, webcam recording
   parsers/cv_parser.py         # CV and job-description parsing
   scoring/scorer.py            # Semantic + LLM scoring engine
   chatbot/interview_graph.py   # LangGraph interview agent: state, nodes, routing, stop policy
@@ -167,7 +171,34 @@ candidate opens http://localhost:8080/interview/<token>  ◄──────�
 - **Resilience.** The interview state is saved after every answer: if the connection drops, the
   candidate presses *Reconnect* and continues where they were. A link cannot be open in two
   windows at once, and a completed interview cannot be answered again.
-- **Microphone access** works on `http://localhost`. To interview someone on another device,
+### A realistic conversation (all free models)
+
+| What | How |
+| --- | --- |
+| The interviewer speaks | **Piper** neural voices run on the server, on CPU, for free (`TTS_ENGINE=piper`). Each voice (~60 MB) downloads once into `data/voices/`; speech is cached in `data/tts_cache/`. If Piper is unavailable, the page falls back to the browser's voice. `TTS_ENGINE=groq` uses Orpheus (English/Arabic, small free quota). |
+| It knows when you have finished | **Silero VAD** runs in the candidate's browser. After speech stops, the page waits `TURN_END_SILENCE_MS` (longer after a short "hmm…"), so thinking pauses do not cut the answer. If the candidate speaks again in that window, the answer continues. |
+| No awkward silence | A short "Okay." / "D'accord." is played the moment the turn ends, while Whisper and the agent work. |
+| You can interrupt it | About 0.8 s of confident speech while the interviewer talks stops its voice (barge-in). |
+| Silence after a question | After `NUDGE_AFTER_SECONDS` the interviewer offers to repeat or rephrase; after `NO_ANSWER_AFTER_SECONDS` the question counts as unanswered and the agent decides (ask again or move on). |
+
+The voice-detection and face-check libraries are downloaded once from their CDN by the backend
+(`data/vendor/`) and served from the app's own address (`/vendor/...`), so candidates do not
+depend on the CDN. If voice detection cannot start, the page falls back to an answer button.
+
+### Proctoring (anti-cheating)
+
+- The candidate must **agree to be recorded** before anything starts (the time of consent is stored).
+- The whole interview is **recorded**: webcam video plus both voices, uploaded in 4-second chunks to
+  `data/recordings/` (so a closed tab loses at most a few seconds). Recordings are personal data:
+  they are excluded from git; delete them when the hiring process ends.
+- **Integrity events** are logged: leaving the tab, switching window, leaving full screen,
+  camera stopped, no face visible for ~4 s, more than one face (MediaPipe face detection).
+- The recruiter sees the video, the events and a flag summary on the Chatbot Interview page,
+  the flag count in the Mailbox, and the summary in the interview report. **Flags are hints for a
+  human to review; they never change the score or the recommendation automatically.**
+- If ffmpeg is installed, recordings are remuxed once (no re-encoding) so the player can seek.
+
+- **Microphone and camera access** work on `http://localhost`. To interview someone on another device,
   serve the app over HTTPS (browsers only allow microphones on secure origins).
 
 ### Running it with nginx
@@ -182,6 +213,7 @@ candidate opens http://localhost:8080/interview/<token>  ◄──────�
 | `/interview/<token>` | Candidate interview page (FastAPI, port 8000) |
 | `/ws/interview/<token>` | WebSocket voice interview (1 h read timeout) |
 | `/api/...` | FastAPI REST API (prefix removed), e.g. `/api/health` |
+| `/vendor/...` | Browser libraries for the candidate page (served by FastAPI) |
 
 The API and Streamlit listen on all interfaces so that nginx, inside Docker, can reach them through
 `host.docker.internal`. Windows may ask to allow Python through the firewall the first time.
@@ -480,6 +512,11 @@ GET  /interview/graph                     # nodes/edges/mermaid of the interview
 GET  /mailbox?job_id=1                    # simulated invitation e-mails
 GET  /invitations/{token}                 # invitation info for the candidate page
 GET  /interview/{token}                   # candidate interview page
+GET  /interview/{token}/speech/{n}        # interviewer's n-th message as audio (Piper)
+GET  /interview/{token}/ack/{n}           # short acknowledgement audio
+POST /interview/{token}/recording         # webcam recording chunk
+GET  /candidates/{candidate_id}/proctoring # recording + integrity events
+GET  /recordings/{invitation_id}/{part}    # recording file (WebM)
 WS   /ws/interview/{token}                # live voice interview
 ```
 

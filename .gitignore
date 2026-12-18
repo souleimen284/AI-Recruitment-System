@@ -8,3 +8,8 @@ data/uploads/*
 !data/uploads/.gitkeep
 legacy/data/*.db
 _backup_before_fixes/
+# Downloaded voices, generated speech and candidate recordings (personal data) stay local
+data/voices/
+data/tts_cache/
+data/recordings/
+data/vendor/

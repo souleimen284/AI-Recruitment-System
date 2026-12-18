@@ -75,6 +75,32 @@ PUBLIC_BASE_URL = _env("PUBLIC_BASE_URL", "http://localhost:8080")
 # Largest audio answer accepted over the WebSocket.
 MAX_AUDIO_MB = _env_float("MAX_AUDIO_MB", 15.0)
 
+# AI interviewer voice: "piper" (free, runs locally), "groq" (Orpheus, en/ar, tight free quota)
+# or "browser" (the browser's built-in voice). Piper falls back to the browser voice on error.
+TTS_ENGINE = _env("TTS_ENGINE", "piper").lower()
+PIPER_VOICES = {
+    "en": _env("PIPER_VOICE_EN", "en_US-lessac-medium"),
+    "fr": _env("PIPER_VOICE_FR", "fr_FR-siwis-medium"),
+    "ar": _env("PIPER_VOICE_AR", "ar_JO-kareem-medium"),
+}
+GROQ_TTS_VOICES = {"en": ("canopylabs/orpheus-v1-english", "troy"), "ar": ("canopylabs/orpheus-arabic-saudi", "abdullah")}
+VOICES_DIR = Path(_env("VOICES_DIR", "./data/voices"))
+TTS_CACHE_DIR = Path(_env("TTS_CACHE_DIR", "./data/tts_cache"))
+
+# Turn-taking on the candidate page: silence (ms) that ends the candidate's turn,
+# then seconds of silence before a gentle nudge, and before the question counts as unanswered.
+TURN_END_SILENCE_MS = _env_int("TURN_END_SILENCE_MS", 1800)
+NUDGE_AFTER_SECONDS = _env_int("NUDGE_AFTER_SECONDS", 15)
+NO_ANSWER_AFTER_SECONDS = _env_int("NO_ANSWER_AFTER_SECONDS", 45)
+
+# Browser libraries for the candidate page (voice detection, face check), downloaded once from
+# their public CDN and then served by this backend, so candidates do not depend on the CDN.
+VENDOR_DIR = Path(_env("VENDOR_DIR", "./data/vendor"))
+
+# Proctoring: webcam + audio recording of the whole interview.
+RECORDINGS_DIR = Path(_env("RECORDINGS_DIR", "./data/recordings"))
+MAX_RECORDING_MB = _env_float("MAX_RECORDING_MB", 600.0)
+
 CORS_ORIGINS = [
     origin.strip()
     for origin in _env("CORS_ORIGINS", "http://localhost:8501,http://127.0.0.1:8501").split(",")

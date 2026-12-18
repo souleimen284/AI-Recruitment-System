@@ -31,6 +31,7 @@ from src.api.db import (
     ensure_new_columns,
     get_db,
 )
+from src import tts
 from src.api.voice import backfill_invitations, ensure_invitation, ensure_invitations_for_job
 from src.api.voice import router as voice_router
 from src.chatbot.interview_bot import InterviewBot, convert_legacy_state
@@ -59,6 +60,7 @@ MAX_UPLOAD_BYTES = int(MAX_UPLOAD_MB * 1024 * 1024)
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     ensure_new_columns()
+    tts.prefetch(("en",))  # download/load the interviewer voice in the background
     created = backfill_invitations()
     if created:
         logger.info("Created %s interview invitations for candidates who already passed", created)
