@@ -33,9 +33,11 @@ function Rail() {
   const { jobId } = useActiveJob();
   const mail = useQuery({ queryKey: ["mailbox", jobId], queryFn: () => api.mailbox(jobId ?? undefined), refetchInterval: 15000 });
   const live = (mail.data ?? []).filter((m) => m.status === "in_progress").length;
+  const candidates = useQuery({ queryKey: ["candidates", jobId], queryFn: () => api.candidates(jobId!), enabled: !!jobId, refetchInterval: 20000 });
+  const toDecide = (candidates.data ?? []).filter((c) => c.awaiting_decision).length;
   const items = [
     { to: "/jobs", label: "Jobs", icon: Briefcase },
-    { to: "/candidates", label: "Candidates", icon: Users },
+    { to: "/candidates", label: "Candidates", icon: Users, decide: toDecide },
     { to: "/inbox", label: "Inbox", icon: Inbox, badge: mail.data?.length || undefined, live },
     { to: "/insights", label: "Insights", icon: BarChart3 },
   ];
@@ -47,7 +49,7 @@ function Rail() {
       </div>
       <JobSwitcher />
       <nav className="flex md:flex-col gap-0.5 px-3 py-2 md:py-4 overflow-x-auto" aria-label="Main">
-        {items.map(({ to, label, icon: Icon, badge, live }) => (
+        {items.map(({ to, label, icon: Icon, badge, live, decide }) => (
           <NavLink
             key={to}
             to={to}
@@ -62,6 +64,11 @@ function Rail() {
             <span>{label}</span>
             {!!live && <span className="size-2 rounded-full bg-bloom animate-pulse" title={`${live} interview(s) in progress`} />}
             {badge != null && <span className="ml-auto text-[12px] tnum text-ink-faint">{badge}</span>}
+            {!!decide && (
+              <span className="ml-auto rounded-full bg-amber text-white text-[11.5px] font-bold tnum px-1.5 min-w-5 text-center" title={`${decide} waiting for your decision`}>
+                {decide}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>

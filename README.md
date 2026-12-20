@@ -203,8 +203,9 @@ depend on the CDN. If voice detection cannot start, the page falls back to an an
   warning blocks the call ("Warning 1 of 3") until they confirm. The count is kept by the server, so
   reloading the page or reconnecting does not reset it. At the `MAX_PAGE_LEAVES`-th time (default 3)
   the interview stops: the candidate is told why, and is reported as **suspected cheating**
-  (interview score 0, recommendation *reject*, a red "Suspected cheating" label in Candidates and the
-  Inbox). Leaving full screen alone only shows a banner. Watch the recording before a final decision.
+  (interview score 0, AI suggestion *reject*, a red "Suspected cheating" label in Candidates and the
+  Inbox). Leaving full screen alone only shows a banner. The recruiter watches the recording and makes
+  the final decision (see *Your decision* below).
 - If ffmpeg is installed, recordings are remuxed once (no re-encoding) so the player can seek.
 
 - **Microphone and camera access** work on `http://localhost`. To interview someone on another device,
@@ -305,6 +306,23 @@ ledger with its CV match against the pass mark, interview score, final score and
   experience and education from the CV, the interview report with every scored answer and the
   agent's decisions, the transcript (live during the interview), and the recording with
   integrity signals.
+
+### Your decision (human in the loop)
+
+The AI never makes the final call. When an interview ends, the candidate is marked *Waiting for
+your decision* (with a count next to Candidates in the menu and a *To decide* filter). The candidate
+file shows the AI's suggestion (advance, hold or reject) and the recruiter either confirms it in one
+click or decides differently, which requires a short written reason. Both the AI's suggestion and
+the recruiter's decision are kept, with the date, and a decision can be changed later. This also
+covers interviews stopped for suspected cheating: a person checks the recording and decides.
+
+Insights shows how often the recruiter agreed with the AI and lists every change with its reason;
+a low agreement rate is a sign the AI's suggestions need work for that job. The CSV export includes
+the AI's suggestion, the decision and the reason.
+
+API: `POST /candidates/{id}/decision` with `{"decision": "advance" | "hold" | "reject", "reason": "..."}`
+(reason required when it differs from the AI's suggestion; only after the interview has finished),
+and `DELETE /candidates/{id}/decision` to reopen it.
 
 ### Inbox
 

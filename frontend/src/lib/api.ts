@@ -69,7 +69,15 @@ export type Candidate = {
     certifications?: string[];
     experience?: { title: string | null; company: string | null; duration_months: number | null }[];
   };
+  /** Interview finished, the recruiter has not decided yet. */
+  awaiting_decision: boolean;
+  human_decision: Decision3 | null;
+  human_reason: string | null;
+  decided_at: string | null;
+  ai_overridden: boolean;
 };
+
+export type Decision3 = "advance" | "hold" | "reject";
 
 export type MailItem = {
   invitation_id: number;
@@ -187,6 +195,9 @@ export const api = {
       `/jobs/${jobId}/samples/${encodeURIComponent(file)}`,
       { method: "POST" },
     ),
+  decide: (candidateId: number, decision: Decision3, reason: string) =>
+    request<Candidate>(`/candidates/${candidateId}/decision`, { method: "POST", body: JSON.stringify({ decision, reason }) }),
+  reopenDecision: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}/decision`, { method: "DELETE" }),
   mailbox: (jobId?: number) => request<MailItem[]>(`/mailbox${jobId ? `?job_id=${jobId}` : ""}`),
   proctoring: (candidateId: number) => request<Proctoring>(`/candidates/${candidateId}/proctoring`),
   breakdown: (candidateId: number) => request<Breakdown>(`/candidates/${candidateId}/breakdown`),

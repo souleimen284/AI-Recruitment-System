@@ -27,7 +27,7 @@ export default function InsightsPage() {
 
   const passed = ranked.filter((c) => c.passed_filter);
   const interviewed = ranked.filter((c) => c.interview_complete);
-  const advance = interviewed.filter((c) => c.recommendation === "advance");
+  const advance = interviewed.filter((c) => c.human_decision === "advance");
   const avg = (list: Candidate[], pick: (c: Candidate) => number | null) => {
     const values = list.map(pick).filter((v): v is number => v != null);
     return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -37,7 +37,7 @@ export default function InsightsPage() {
     { label: "CVs screened", value: ranked.length },
     { label: "Reached the pass mark", value: passed.length },
     { label: "Interviewed", value: interviewed.length },
-    { label: "Recommended to advance", value: advance.length },
+    { label: "You advanced", value: advance.length },
   ];
 
   return (
@@ -70,6 +70,8 @@ export default function InsightsPage() {
           <Section title="Final ranking" aside={<Button variant="quiet" icon={<Download size={15} />} onClick={() => downloadCsv(job.title, ranked)}>Download CSV</Button>}>
             <RankingTable candidates={ranked} />
           </Section>
+
+          <Agreement candidates={ranked} />
 
           <BiasAudit jobId={jobId} />
         </>
@@ -143,10 +145,10 @@ function RankingTable({ candidates }: { candidates: Candidate[] }) {
 }
 
 function downloadCsv(title: string, candidates: Candidate[]) {
-  const header = ["rank", "name", "file", "cv_match", "ai_score", "similarity", "interview", "final", "recommendation", "passed_filter"];
+  const header = ["rank", "name", "file", "cv_match", "ai_score", "similarity", "interview", "final", "ai_suggestion", "recruiter_decision", "decision_reason", "passed_filter"];
   const quote = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const rows = candidates.map((c, i) =>
-    [i + 1, c.name, c.filename, c.weighted_score, c.llm_score, c.similarity_score, c.interview_score, c.final_ranking_score, c.recommendation, c.passed_filter].map(quote).join(","),
+    [i + 1, c.name, c.filename, c.weighted_score, c.llm_score, c.similarity_score, c.interview_score, c.final_ranking_score, c.recommendation, c.human_decision, c.human_reason, c.passed_filter].map(quote).join(","),
   );
   const blob = new Blob(["\ufeff" + [header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
   const link = document.createElement("a");
@@ -154,6 +156,44 @@ function downloadCsv(title: string, candidates: Candidate[]) {
   link.download = `${title.replace(/[^\w\- ]+/g, "").trim() || "ranking"} ranking.csv`;
   link.click();
   URL.revokeObjectURL(link.href);
+}
+
+/** How often the recruiter agreed with the AI's suggestion, and why they did not. */
+function Agreement({ candidates }: { candidates: Candidate[] }) {
+  const decided = candidates.filter((c) => c.human_decision && c.recommendation);
+  const waiting = candidates.filter((c) => c.awaiting_decision).length;
+  const overrides = decided.filter((c) => c.ai_overridden);
+  const rate = decided.length ? Math.round(((decided.length - overrides.length) / decided.length) * 100) : null;
+  return (
+    <Section title="AI suggestions and your decisions" aside={<span className="text-[13px] text-ink-faint">{waiting ? `${waiting} still waiting for your decision` : "All interviewed candidates decided"}</span>}>
+      {!decided.length ? (
+        <p className="text-[14px] text-ink-soft">No decisions yet. Confirm or change the AI's suggestion in each interviewed candidate's file.</p>
+      ) : (
+        <div className="grid md:grid-cols-[14rem_1fr] gap-8">
+          <div>
+            <div className="text-[36px] font-bold tnum leading-none">{rate}%</div>
+            <div className="text-[14px] text-ink-soft mt-1.5">of your {decided.length} decision{decided.length === 1 ? "" : "s"} agreed with the AI</div>
+            <div className="text-[12.5px] text-ink-faint mt-1">A low rate means the AI's suggestions need work for this job.</div>
+          </div>
+          {overrides.length ? (
+            <ul className="border-t border-rule">
+              {overrides.map((c) => (
+                <li key={c.candidate_id} className="py-2.5 border-b border-rule text-[14px]">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <Link to={`/candidates?c=${c.candidate_id}`} className="font-medium hover:text-door">{c.name || c.filename}</Link>
+                    <span className="text-ink-faint">AI: {c.recommendation}, you: {c.human_decision}</span>
+                  </div>
+                  {c.human_reason && <p className="text-ink-soft mt-0.5" dir="auto">{c.human_reason}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[14px] text-olive">You agreed with every suggestion so far.</p>
+          )}
+        </div>
+      )}
+    </Section>
+  );
 }
 
 function BiasAudit({ jobId }: { jobId: number }) {

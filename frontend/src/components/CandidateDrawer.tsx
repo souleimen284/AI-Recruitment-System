@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer } from "recharts";
 import { api, type Candidate, type InterviewReport, type Job } from "../lib/api";
 import { initials, isArabic, RECOMMENDATION_TONE, score, stageOf, when } from "../lib/format";
+import DecisionPanel from "./DecisionPanel";
 import { Chip, cx, ScoreRule } from "./ui";
 
 type Tab = "overview" | "interview" | "integrity";
@@ -68,6 +69,7 @@ export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { 
         </header>
 
         <div className="px-6 py-6">
+          <DecisionPanel candidate={c} />
           {tab === "overview" && <Overview c={c} job={job} />}
           {tab === "interview" && <Interview c={c} />}
           {tab === "integrity" && <Integrity c={c} />}

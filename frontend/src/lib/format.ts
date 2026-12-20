@@ -18,20 +18,25 @@ export type Stage = { label: string; tone: "muted" | "door" | "olive" | "amber" 
 
 /** Where the candidate is in the pipeline, in recruiter words. */
 export function stageOf(c: Candidate): Stage {
-  if (c.interview_report?.cheating_suspected) return { label: "Suspected cheating", tone: "brick" };
-  if (c.interview_complete && c.recommendation) {
-    return {
-      advance: { label: "Advance", tone: "olive" as const },
-      hold: { label: "Hold", tone: "amber" as const },
-      reject: { label: "Reject", tone: "brick" as const },
-    }[c.recommendation];
-  }
+  if (c.human_decision) return DECISION_STAGE[c.human_decision];
+  if (c.interview_report?.cheating_suspected) return { label: "Suspected cheating, to decide", tone: "brick" };
+  if (c.awaiting_decision) return { label: "Waiting for your decision", tone: "amber" };
   if (c.invitation_status === "in_progress" || (c.interview_session_id && !c.interview_complete)) return { label: "Interviewing now", tone: "bloom" };
   if (c.invitation_status === "opened") return { label: "Opened invitation", tone: "door" };
   if (c.invitation_status === "sent") return { label: "Invited", tone: "door" };
   if (!c.passed_filter) return { label: "Below pass mark", tone: "muted" };
   return { label: "Shortlisted", tone: "door" };
 }
+
+/** The recruiter's final decision, in the words used everywhere in the app. */
+export const DECISION_STAGE = {
+  advance: { label: "Advancing", tone: "olive" },
+  hold: { label: "On hold", tone: "amber" },
+  reject: { label: "Rejected", tone: "brick" },
+} as const satisfies Record<string, Stage>;
+
+/** What the AI suggests, phrased as a suggestion. */
+export const SUGGESTION_LABEL = { advance: "Advance to the next round", hold: "Hold for review", reject: "Reject" } as const;
 
 export const RECOMMENDATION_TONE = { advance: "olive", hold: "amber", reject: "brick" } as const;
 

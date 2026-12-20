@@ -8,7 +8,7 @@ import { api, type Candidate } from "../lib/api";
 import { useActiveJob } from "../lib/activeJob";
 import { score, stageOf } from "../lib/format";
 
-type Filter = "all" | "passed" | "interviewed";
+type Filter = "all" | "passed" | "interviewed" | "decide";
 
 export function rankCandidates(list: Candidate[]): Candidate[] {
   return [...list].sort((a, b) => (b.final_ranking_score ?? b.weighted_score) - (a.final_ranking_score ?? a.weighted_score));
@@ -29,7 +29,9 @@ export default function CandidatesPage() {
   const [filter, setFilter] = useState<Filter>("all");
 
   const ranked = useMemo(() => rankCandidates(candidates.data ?? []), [candidates.data]);
-  const shown = ranked.filter((c) => filter === "all" || (filter === "passed" ? c.passed_filter : c.interview_complete));
+  const shown = ranked.filter((c) =>
+    filter === "all" ? true : filter === "passed" ? c.passed_filter : filter === "decide" ? c.awaiting_decision : c.interview_complete,
+  );
   const open = ranked.find((c) => c.candidate_id === openId) ?? null;
 
   if (!jobId || (jobs.data && !job)) {
@@ -47,6 +49,7 @@ export default function CandidatesPage() {
     all: ranked.length,
     passed: ranked.filter((c) => c.passed_filter).length,
     interviewed: ranked.filter((c) => c.interview_complete).length,
+    decide: ranked.filter((c) => c.awaiting_decision).length,
   };
 
   return (
@@ -55,7 +58,8 @@ export default function CandidatesPage() {
         title={job?.title ?? "Candidates"}
         context={
           ranked.length
-            ? `${counts.all} CVs screened, ${counts.passed} reached the pass mark, ${counts.interviewed} interviewed.`
+            ? `${counts.all} CVs screened, ${counts.passed} reached the pass mark, ${counts.interviewed} interviewed` +
+              (counts.decide ? `, ${counts.decide} waiting for your decision.` : ".")
             : "Add CVs to screen them against this job."
         }
         actions={job && <PassMark jobId={job.job_id} value={job.pass_threshold} />}
@@ -68,7 +72,7 @@ export default function CandidatesPage() {
       {ranked.length > 0 && (
         <>
           <div className="mt-8 mb-2 flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Filter candidates">
-            {(["all", "passed", "interviewed"] as Filter[]).map((key) => (
+            {(["all", "passed", "interviewed", "decide"] as Filter[]).filter((key) => key !== "decide" || counts.decide > 0 || filter === "decide").map((key) => (
               <button
                 key={key}
                 role="tab"
@@ -76,7 +80,7 @@ export default function CandidatesPage() {
                 onClick={() => setFilter(key)}
                 className={cx("px-3 h-8 rounded-md text-[14px] cursor-pointer whitespace-nowrap", filter === key ? "bg-ink text-paper" : "text-ink-soft hover:bg-paper")}
               >
-                {{ all: "All", passed: "Reached pass mark", interviewed: "Interviewed" }[key]}
+                {{ all: "All", passed: "Reached pass mark", interviewed: "Interviewed", decide: "To decide" }[key]}
                 <span className="ml-1.5 tnum opacity-70">{counts[key]}</span>
               </button>
             ))}

@@ -59,3 +59,62 @@ def test_sample_cv_upload_scores_invites_and_dedupes(client):
     assert len(breakdown["dimensions"]) == 5
     assert all(0 <= value <= 10 for value in breakdown["dimensions"].values())
     assert client.get("/candidates/999999/breakdown").status_code == 404
+
+
+def _interviewed_candidate(client, recommendation: str) -> int:
+    """A screened candidate whose interview is finished with the given AI suggestion."""
+    from src.api.db import Candidate, InterviewSession, SessionLocal
+
+    sample = load_sample_jobs()[0]
+    job = client.post("/jobs", json={"title": "Decision test", "description": sample["description"], "pass_threshold": 60}).json()
+    filename = sample["expected"]["strong"][0]
+    client.post(f"/jobs/{job['job_id']}/samples/{filename}")
+    candidate_id = client.get(f"/jobs/{job['job_id']}/candidates").json()[0]["candidate_id"]
+    with SessionLocal() as db:
+        candidate = db.get(Candidate, candidate_id)
+        candidate.interview_score, candidate.recommendation = 72.0, recommendation
+        db.add(InterviewSession(id=f"s-{candidate_id}", candidate_id=candidate_id, state_json="{}", is_complete=True,
+                                final_report_json='{"recommendation": "%s", "interview_score": 72}' % recommendation))
+        db.commit()
+    return candidate_id
+
+
+def test_recruiter_confirms_or_overrides_the_ai(client):
+    cid = _interviewed_candidate(client, "hold")
+    candidates = lambda: {c["candidate_id"]: c for c in client.get(f"/jobs/{_job(cid)}/candidates").json()}
+    assert candidates()[cid]["awaiting_decision"] and candidates()[cid]["human_decision"] is None
+
+    # Confirming the AI's suggestion needs no reason.
+    confirmed = client.post(f"/candidates/{cid}/decision", json={"decision": "hold"}).json()
+    assert confirmed["human_decision"] == "hold" and not confirmed["ai_overridden"] and not confirmed["awaiting_decision"]
+    assert confirmed["decided_at"]
+
+    # Changing it needs a reason, and both the AI's suggestion and the human decision are kept.
+    refused = client.post(f"/candidates/{cid}/decision", json={"decision": "advance", "reason": " "})
+    assert refused.status_code == 422 and "reason" in refused.json()["detail"]
+    overridden = client.post(f"/candidates/{cid}/decision", json={"decision": "advance", "reason": "Strong project the AI missed"}).json()
+    assert overridden["human_decision"] == "advance" and overridden["recommendation"] == "hold" and overridden["ai_overridden"]
+    assert overridden["human_reason"] == "Strong project the AI missed"
+
+    # Undo: the candidate waits for a decision again.
+    reopened = client.delete(f"/candidates/{cid}/decision").json()
+    assert reopened["human_decision"] is None and reopened["awaiting_decision"]
+    assert client.post("/candidates/999999/decision", json={"decision": "hold"}).status_code == 404
+    assert client.post(f"/candidates/{cid}/decision", json={"decision": "maybe"}).status_code == 422
+
+
+def test_no_decision_before_the_interview_ends(client):
+    sample = load_sample_jobs()[0]
+    job = client.post("/jobs", json={"title": "Early", "description": sample["description"], "pass_threshold": 60}).json()
+    client.post(f"/jobs/{job['job_id']}/samples/{sample['expected']['strong'][0]}")
+    candidate = client.get(f"/jobs/{job['job_id']}/candidates").json()[0]
+    assert not candidate["awaiting_decision"]
+    response = client.post(f"/candidates/{candidate['candidate_id']}/decision", json={"decision": "advance", "reason": "Looks great"})
+    assert response.status_code == 409
+
+
+def _job(candidate_id: int) -> int:
+    from src.api.db import Candidate, SessionLocal
+
+    with SessionLocal() as db:
+        return db.get(Candidate, candidate_id).job_id
