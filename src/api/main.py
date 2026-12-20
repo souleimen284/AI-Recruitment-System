@@ -4,7 +4,8 @@ import re
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
@@ -136,6 +137,8 @@ class CandidateUploadResult(BaseModel):
 
 class CandidateDetail(BaseModel):
     candidate_id: int
+    job_id: int | None = None
+    job_title: str | None = None
     name: str | None
     filename: str
     similarity_score: float
@@ -156,6 +159,20 @@ class CandidateDetail(BaseModel):
     invitation_status: str | None = None
     interview_via_invitation: bool = False
     profile: dict[str, Any] = {}
+    # Human in the loop: the AI suggests (`recommendation`), the recruiter decides.
+    awaiting_decision: bool = False
+    human_decision: str | None = None
+    human_reason: str | None = None
+    decided_at: datetime | None = None
+    ai_overridden: bool = False
+
+
+DECISIONS = ("advance", "hold", "reject")
+
+
+class DecisionRequest(BaseModel):
+    decision: Literal["advance", "hold", "reject"]
+    reason: str = Field(default="", max_length=1000)
 
 
 class ShortlistCandidate(BaseModel):
@@ -275,6 +292,22 @@ def list_candidates(job_id: int, db: Session = Depends(get_db)) -> list[Candidat
         .order_by(Candidate.weighted_score.desc())
         .all()
     )
+    return [_candidate_detail(db, candidate) for candidate in candidates]
+
+
+@app.get("/candidates/{candidate_id}", response_model=CandidateDetail)
+def get_candidate(candidate_id: int, db: Session = Depends(get_db)) -> CandidateDetail:
+    """One candidate's file, so it can be opened from any page."""
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    return _candidate_detail(db, candidate)
+
+
+@app.get("/candidates", response_model=list[CandidateDetail])
+def list_all_candidates(db: Session = Depends(get_db)) -> list[CandidateDetail]:
+    """Candidates of every job, for the "All jobs" view of the Candidates page."""
+    candidates = db.query(Candidate).order_by(Candidate.weighted_score.desc()).all()
     return [_candidate_detail(db, candidate) for candidate in candidates]
 
 
@@ -607,6 +640,8 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
 
     return CandidateDetail(
         candidate_id=candidate.id,
+        job_id=candidate.job_id,
+        job_title=candidate.job.title if candidate.job else None,
         name=candidate.name,
         filename=candidate.filename,
         similarity_score=candidate.similarity_score or 0.0,
@@ -629,6 +664,11 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
         invitation_status=invitation.status if invitation else None,
         profile=_profile(_json_loads(candidate.parsed_cv_json, {})),
         interview_via_invitation=bool(invitation and session and invitation.session_id == session.id),
+        awaiting_decision=bool(session and session.is_complete) and candidate.human_decision is None,
+        human_decision=candidate.human_decision,
+        human_reason=candidate.human_reason,
+        decided_at=candidate.decided_at,
+        ai_overridden=candidate.human_decision is not None and candidate.human_decision != candidate.recommendation,
     )
 
 
@@ -733,3 +773,97 @@ def recruiter_app():
 
 if (WEB_DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
+
+
+@app.post("/candidates/{candidate_id}/decision", response_model=CandidateDetail)
+def decide_candidate(candidate_id: int, payload: DecisionRequest, db: Session = Depends(get_db)) -> CandidateDetail:
+    """Record the recruiter's final decision after the interview. Overriding the AI needs a reason."""
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    finished = (
+        db.query(InterviewSession)
+        .filter(InterviewSession.candidate_id == candidate_id, InterviewSession.is_complete.is_(True))
+        .first()
+    )
+    if finished is None:
+        raise HTTPException(status_code=409, detail="Decide after the interview is finished.")
+    reason = payload.reason.strip()
+    if payload.decision != candidate.recommendation and len(reason) < 5:
+        raise HTTPException(
+            status_code=422,
+            detail="You are changing the AI's suggestion: write a short reason so the decision can be explained later.",
+        )
+    candidate.human_decision = payload.decision
+    candidate.human_reason = reason or None
+    candidate.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+    return _candidate_detail(db, candidate)
+
+
+@app.delete("/candidates/{candidate_id}/decision", response_model=CandidateDetail)
+def reopen_decision(candidate_id: int, db: Session = Depends(get_db)) -> CandidateDetail:
+    """Undo the recruiter's decision; the candidate waits for a decision again."""
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    candidate.human_decision = candidate.human_reason = candidate.decided_at = None
+    db.commit()
+    return _candidate_detail(db, candidate)
+
+
+class DecisionRow(BaseModel):
+    candidate_id: int
+    name: str | None
+    filename: str
+    job_id: int
+    job_title: str
+    decision: str | None  # None: interview finished, waiting for the recruiter
+    reason: str | None
+    decided_at: datetime | None
+    ai_suggestion: str | None
+    ai_overridden: bool
+    cv_score: float
+    interview_score: float | None
+    final_score: float | None
+    cheating_suspected: bool
+    interview_finished_at: datetime | None
+
+
+@app.get("/decisions", response_model=list[DecisionRow])
+def list_decisions(db: Session = Depends(get_db)) -> list[DecisionRow]:
+    """Final decisions across all jobs, plus finished interviews still waiting for one."""
+    finished = {
+        s.candidate_id: s
+        for s in db.query(InterviewSession).filter(InterviewSession.is_complete.is_(True)).order_by(InterviewSession.updated_at)
+    }
+    rows: list[DecisionRow] = []
+    query = db.query(Candidate, Job).join(Job, Candidate.job_id == Job.id)
+    for candidate, job in query.all():
+        session = finished.get(candidate.id)
+        if candidate.human_decision is None and session is None:
+            continue
+        report = _json_loads(session.final_report_json, {}) if session else {}
+        rows.append(
+            DecisionRow(
+                candidate_id=candidate.id,
+                name=candidate.name,
+                filename=candidate.filename,
+                job_id=job.id,
+                job_title=job.title,
+                decision=candidate.human_decision,
+                reason=candidate.human_reason,
+                decided_at=candidate.decided_at,
+                ai_suggestion=candidate.recommendation,
+                ai_overridden=candidate.human_decision is not None and candidate.human_decision != candidate.recommendation,
+                cv_score=candidate.weighted_score or 0.0,
+                interview_score=candidate.interview_score,
+                final_score=candidate.combined_final_score,
+                cheating_suspected=bool((report or {}).get("cheating_suspected")),
+                interview_finished_at=session.updated_at if session else None,
+            )
+        )
+    # Most recent decisions first; candidates still waiting come first of all.
+    epoch = datetime(1970, 1, 1)
+    rows.sort(key=lambda r: (r.decision is not None, -((r.decided_at or r.interview_finished_at or epoch) - epoch).total_seconds()))
+    return rows

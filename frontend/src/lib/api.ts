@@ -42,6 +42,8 @@ export type InterviewReport = {
 
 export type Candidate = {
   candidate_id: number;
+  job_id: number | null;
+  job_title: string | null;
   name: string | null;
   filename: string;
   similarity_score: number;
@@ -69,7 +71,15 @@ export type Candidate = {
     certifications?: string[];
     experience?: { title: string | null; company: string | null; duration_months: number | null }[];
   };
+  /** Interview finished, the recruiter has not decided yet. */
+  awaiting_decision: boolean;
+  human_decision: Decision3 | null;
+  human_reason: string | null;
+  decided_at: string | null;
+  ai_overridden: boolean;
 };
+
+export type Decision3 = "advance" | "hold" | "reject";
 
 export type MailItem = {
   invitation_id: number;
@@ -134,6 +144,24 @@ export type SampleJob = {
   expected?: Record<string, string[]>;
 };
 
+export type DecisionRow = {
+  candidate_id: number;
+  name: string | null;
+  filename: string;
+  job_id: number;
+  job_title: string;
+  decision: Decision3 | null;
+  reason: string | null;
+  decided_at: string | null;
+  ai_suggestion: Decision3 | null;
+  ai_overridden: boolean;
+  cv_score: number;
+  interview_score: number | null;
+  final_score: number | null;
+  cheating_suspected: boolean;
+  interview_finished_at: string | null;
+};
+
 export type Health = { status: string; llm_configured: boolean; llm_working?: boolean; llm_error?: string | null };
 
 export class ApiError extends Error {
@@ -173,6 +201,8 @@ export const api = {
       body: JSON.stringify({ pass_threshold: threshold }),
     }),
   candidates: (jobId: number) => request<Candidate[]>(`/jobs/${jobId}/candidates`),
+  allCandidates: () => request<Candidate[]>("/candidates"),
+  candidate: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}`),
   uploadCv: (jobId: number, file: File) => {
     const form = new FormData();
     form.append("files", file);
@@ -187,6 +217,10 @@ export const api = {
       `/jobs/${jobId}/samples/${encodeURIComponent(file)}`,
       { method: "POST" },
     ),
+  decide: (candidateId: number, decision: Decision3, reason: string) =>
+    request<Candidate>(`/candidates/${candidateId}/decision`, { method: "POST", body: JSON.stringify({ decision, reason }) }),
+  reopenDecision: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}/decision`, { method: "DELETE" }),
+  decisions: () => request<DecisionRow[]>("/decisions"),
   mailbox: (jobId?: number) => request<MailItem[]>(`/mailbox${jobId ? `?job_id=${jobId}` : ""}`),
   proctoring: (candidateId: number) => request<Proctoring>(`/candidates/${candidateId}/proctoring`),
   breakdown: (candidateId: number) => request<Breakdown>(`/candidates/${candidateId}/breakdown`),

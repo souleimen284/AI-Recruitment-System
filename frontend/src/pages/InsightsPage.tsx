@@ -1,82 +1,103 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Download } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Button, Chip, Empty, ErrorNote, PageHeader, Section } from "../components/ui";
+import { Button, Empty, ErrorNote, PageHeader, Section } from "../components/ui";
 import { api, type Candidate, type GroupStats } from "../lib/api";
 import { useActiveJob } from "../lib/activeJob";
-import { score, stageOf } from "../lib/format";
-import { rankCandidates } from "./CandidatesPage";
+import { DECISION_WORD } from "../lib/format";
+import { rankCandidates } from "../lib/ranking";
+import JobSelect from "../components/JobSelect";
+import { useCandidateFile } from "../lib/candidateFile";
+import FinalChoice from "../components/FinalChoice";
+import { AcceptedVsOthers, CvVersusInterview, JobsCompared } from "../components/InsightCharts";
 
 export default function InsightsPage() {
-  const { jobId } = useActiveJob();
+  const { jobId, setJobId } = useActiveJob();
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: api.jobs });
   const job = jobs.data?.find((j) => j.job_id === jobId);
-  const candidates = useQuery({ queryKey: ["candidates", jobId], queryFn: () => api.candidates(jobId!), enabled: !!jobId });
+  const candidates = useQuery({
+    queryKey: ["candidates", job ? job.job_id : "all"],
+    queryFn: () => (job ? api.candidates(job.job_id) : api.allCandidates()),
+    enabled: !!jobs.data?.length,
+  });
   const ranked = useMemo(() => rankCandidates(candidates.data ?? []), [candidates.data]);
 
-  if (!jobId || !job) {
+  if (!jobs.data?.length) {
     return (
       <>
         <PageHeader title="Insights" />
-        <Empty title="Choose a job first" action={<Link to="/jobs" className="text-door font-medium">Go to jobs</Link>}>Insights are calculated per job.</Empty>
+        {jobs.isLoading ? <p className="text-ink-soft">Loading…</p> : <Empty title="No jobs yet" action={<Link to="/jobs" className="text-door font-medium">Create a job</Link>}>Insights appear once CVs are screened for a job.</Empty>}
       </>
     );
   }
 
   const passed = ranked.filter((c) => c.passed_filter);
   const interviewed = ranked.filter((c) => c.interview_complete);
-  const advance = interviewed.filter((c) => c.recommendation === "advance");
-  const avg = (list: Candidate[], pick: (c: Candidate) => number | null) => {
-    const values = list.map(pick).filter((v): v is number => v != null);
-    return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
-  };
-
+  const accepted = ranked.filter((c) => c.human_decision === "advance");
+  const rate = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "–");
   const funnel = [
-    { label: "CVs screened", value: ranked.length },
-    { label: "Reached the pass mark", value: passed.length },
-    { label: "Interviewed", value: interviewed.length },
-    { label: "Recommended to advance", value: advance.length },
+    { label: "CVs screened", value: ranked.length, note: job ? `Pass mark ${Math.round(job.pass_threshold)}` : `${new Set(ranked.map((c) => c.job_id)).size} jobs` },
+    { label: "Reached the pass mark", value: passed.length, note: `${rate(passed.length, ranked.length)} of CVs` },
+    { label: "Interviewed", value: interviewed.length, note: `${rate(interviewed.length, passed.length)} of those invited` },
+    { label: "Accepted", value: accepted.length, note: `${rate(accepted.length, interviewed.length)} of those interviewed` },
   ];
+  // Jobs where more than one candidate is accepted: compare them and choose.
+  const acceptedByJob = [...new Set(accepted.map((c) => c.job_id))]
+    .map((id) => ({ id, title: accepted.find((c) => c.job_id === id)?.job_title ?? "", list: accepted.filter((c) => c.job_id === id) }))
+    .filter((g) => g.list.length > 1);
 
   return (
     <>
-      <PageHeader
-        title="Insights"
-        context={`${job.title}. Average CV match ${score(avg(ranked, (c) => c.weighted_score))}, average interview ${score(avg(interviewed, (c) => c.interview_score))}.`}
-      />
+      <PageHeader title="Insights" control={<JobSelect value={job?.job_id ?? null} allowAll onChange={setJobId} />} />
 
       {!ranked.length ? (
-        <Empty title="No candidates yet" action={<Link to="/candidates" className="text-door font-medium">Add CVs</Link>}>Screen some CVs for this job to see the funnel, rankings and fairness checks.</Empty>
+        <Empty title="No candidates yet" action={<Link to="/candidates" className="text-door font-medium">Add CVs</Link>}>Screen some CVs to see the funnel, comparisons and fairness checks.</Empty>
       ) : (
         <>
           <ol className="grid grid-cols-2 lg:grid-cols-4 border-y border-rule" aria-label="Hiring funnel">
-            {funnel.map((step, i) => (
+            {funnel.map((step) => (
               <li key={step.label} className="py-5 px-4 border-rule [&:not(:first-child)]:lg:border-l odd:border-r lg:odd:border-r-0">
                 <div className="text-[36px] font-bold tnum leading-none">{step.value}</div>
                 <div className="text-[14px] text-ink-soft mt-1.5">{step.label}</div>
-                {i > 0 && funnel[i - 1].value > 0 && (
-                  <div className="text-[12.5px] text-ink-faint tnum">{Math.round((step.value / funnel[i - 1].value) * 100)}% of the step before</div>
-                )}
+                <div className="text-[12.5px] text-ink-faint">{step.note}</div>
               </li>
             ))}
           </ol>
 
-          <Section title="How CV scores are spread" aside={<span className="text-[13px] text-ink-faint">The line is the pass mark, {Math.round(job.pass_threshold)}</span>}>
-            <Distribution candidates={ranked} passMark={job.pass_threshold} />
+          {acceptedByJob.map((g) => <FinalChoice key={g.id} jobTitle={g.title} accepted={g.list} />)}
+
+          <Section title="Accepted compared with the others" aside={<span className="text-[13px] text-ink-faint">Average scores after the interview</span>}>
+            <AcceptedVsOthers candidates={ranked} />
           </Section>
 
-          <Section title="Final ranking" aside={<Button variant="quiet" icon={<Download size={15} />} onClick={() => downloadCsv(job.title, ranked)}>Download CSV</Button>}>
-            <RankingTable candidates={ranked} />
+          <Section title="Does a strong CV mean a strong interview?" aside={<span className="text-[13px] text-ink-faint">Each mark is one interviewed candidate; click to open</span>}>
+            <CvVersusInterview candidates={ranked} />
           </Section>
 
-          <BiasAudit jobId={jobId} />
+          {!job && (
+            <Section title="Jobs compared">
+              <JobsCompared jobs={jobs.data} candidates={ranked} />
+            </Section>
+          )}
+
+          {job && (
+            <Section title="How CV scores are spread" aside={<span className="text-[13px] text-ink-faint">The line is the pass mark, {Math.round(job.pass_threshold)}</span>}>
+              <Distribution candidates={ranked} passMark={job.pass_threshold} />
+            </Section>
+          )}
+
+          <Agreement candidates={ranked} />
+
+          {job ? (
+            <BiasAudit jobId={job.job_id} />
+          ) : (
+            <Section title="Fairness check"><p className="text-[14px] text-ink-soft">Choose one job above: fairness is checked among candidates for the same job.</p></Section>
+          )}
         </>
       )}
 
       <FilterQuality />
-      <InterviewFlow />
     </>
   );
 }
@@ -102,58 +123,43 @@ function Distribution({ candidates, passMark }: { candidates: Candidate[]; passM
   );
 }
 
-function RankingTable({ candidates }: { candidates: Candidate[] }) {
+/** How often the recruiter agreed with the AI's suggestion, and why they did not. */
+function Agreement({ candidates }: { candidates: Candidate[] }) {
+  const file = useCandidateFile();
+  const decided = candidates.filter((c) => c.human_decision && c.recommendation);
+  const waiting = candidates.filter((c) => c.awaiting_decision).length;
+  const overrides = decided.filter((c) => c.ai_overridden);
+  const rate = decided.length ? Math.round(((decided.length - overrides.length) / decided.length) * 100) : null;
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-[14px] border-t border-rule-strong">
-        <thead>
-          <tr className="text-left text-[12.5px] text-ink-faint">
-            <th className="font-normal py-2 pr-3">Rank</th>
-            <th className="font-normal py-2 pr-3">Candidate</th>
-            <th className="font-normal py-2 pr-3 text-right">CV match</th>
-            <th className="font-normal py-2 pr-3 text-right">AI</th>
-            <th className="font-normal py-2 pr-3 text-right">Similarity</th>
-            <th className="font-normal py-2 pr-3 text-right">Interview</th>
-            <th className="font-normal py-2 pr-3 text-right">Final</th>
-            <th className="font-normal py-2">Stage</th>
-          </tr>
-        </thead>
-        <tbody>
-          {candidates.map((c, i) => {
-            const stage = stageOf(c);
-            return (
-              <tr key={c.candidate_id} className="border-t border-rule">
-                <td className="py-2 pr-3 tnum text-ink-faint">{i + 1}</td>
-                <td className="py-2 pr-3 font-medium whitespace-nowrap">
-                  <Link to={`/candidates?c=${c.candidate_id}`} className="hover:text-door">{c.name || c.filename}</Link>
-                </td>
-                <td className="py-2 pr-3 tnum text-right">{score(c.weighted_score)}</td>
-                <td className="py-2 pr-3 tnum text-right text-ink-soft">{score(c.llm_score)}</td>
-                <td className="py-2 pr-3 tnum text-right text-ink-soft">{score(c.similarity_score)}</td>
-                <td className="py-2 pr-3 tnum text-right">{score(c.interview_score)}</td>
-                <td className="py-2 pr-3 tnum text-right font-bold">{score(c.final_ranking_score)}</td>
-                <td className="py-2"><Chip tone={stage.tone}>{stage.label}</Chip></td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <Section title="AI suggestions and your decisions" aside={<span className="text-[13px] text-ink-faint">{waiting ? `${waiting} still waiting for your decision` : "All interviewed candidates decided"}</span>}>
+      {!decided.length ? (
+        <p className="text-[14px] text-ink-soft">No decisions yet. Confirm or change the AI's suggestion in each interviewed candidate's file.</p>
+      ) : (
+        <div className="grid md:grid-cols-[14rem_1fr] gap-8">
+          <div>
+            <div className="text-[36px] font-bold tnum leading-none">{rate}%</div>
+            <div className="text-[14px] text-ink-soft mt-1.5">of your {decided.length} decision{decided.length === 1 ? "" : "s"} agreed with the AI</div>
+            <div className="text-[12.5px] text-ink-faint mt-1">A low rate means the AI's suggestions need work for this job.</div>
+          </div>
+          {overrides.length ? (
+            <ul className="border-t border-rule">
+              {overrides.map((c) => (
+                <li key={c.candidate_id} className="py-2.5 border-b border-rule text-[14px]">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <button onClick={() => file.open(c.candidate_id)} className="font-medium hover:text-door cursor-pointer">{c.name || c.filename}</button>
+                    <span className="text-ink-faint">AI: {DECISION_WORD[c.recommendation as keyof typeof DECISION_WORD] ?? c.recommendation}, you: {DECISION_WORD[c.human_decision!]}</span>
+                  </div>
+                  {c.human_reason && <p className="text-ink-soft mt-0.5" dir="auto">{c.human_reason}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[14px] text-olive">You agreed with every suggestion so far.</p>
+          )}
+        </div>
+      )}
+    </Section>
   );
-}
-
-function downloadCsv(title: string, candidates: Candidate[]) {
-  const header = ["rank", "name", "file", "cv_match", "ai_score", "similarity", "interview", "final", "recommendation", "passed_filter"];
-  const quote = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = candidates.map((c, i) =>
-    [i + 1, c.name, c.filename, c.weighted_score, c.llm_score, c.similarity_score, c.interview_score, c.final_ranking_score, c.recommendation, c.passed_filter].map(quote).join(","),
-  );
-  const blob = new Blob(["\ufeff" + [header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `${title.replace(/[^\w\- ]+/g, "").trim() || "ranking"} ranking.csv`;
-  link.click();
-  URL.revokeObjectURL(link.href);
 }
 
 function BiasAudit({ jobId }: { jobId: number }) {
@@ -229,36 +235,6 @@ function FilterQuality() {
           </div>
         )}
       </div>
-    </Section>
-  );
-}
-
-const NODE_NAMES: Record<string, string> = {
-  __start__: "Start",
-  __end__: "End",
-};
-
-function InterviewFlow() {
-  const graph = useQuery({ queryKey: ["graph"], queryFn: () => fetch("/interview/graph").then((r) => r.json() as Promise<{ nodes: string[]; edges: { source: string; target: string; conditional: boolean }[] }>), staleTime: Infinity });
-  if (!graph.data) return null;
-  const nodes = graph.data.nodes;
-  const label = (n: string) => NODE_NAMES[n] ?? n.replace(/_/g, " ");
-  const order = (n: string) => (n === "__start__" ? -1 : n === "__end__" ? 999 : nodes.indexOf(n));
-  const edges = [...graph.data.edges].sort((a, b) => order(a.source) - order(b.source) || order(a.target) - order(b.target));
-  return (
-    <Section title="How the AI interviewer decides" aside={<span className="text-[13px] text-ink-faint">LangGraph agent, {nodes.length - 2} steps</span>}>
-      <p className="text-[14px] text-ink-soft max-w-[72ch] mb-3">
-        After every answer the agent scores it, then chooses to ask a follow-up, move to the next planned question, or end early when the answers are clearly too weak. Dashed links are decisions.
-      </p>
-      <ul className="grid sm:grid-cols-2 gap-x-8 border-t border-rule text-[14px]">
-        {edges.map((e, i) => (
-          <li key={i} className="flex items-center gap-2 py-1.5 border-b border-rule">
-            <span className="font-medium capitalize">{label(e.source)}</span>
-            <span className={e.conditional ? "flex-1 border-t border-dashed border-door" : "flex-1 border-t border-ink-faint"} aria-label={e.conditional ? "may go to" : "then"} />
-            <span className="capitalize">{label(e.target)}</span>
-          </li>
-        ))}
-      </ul>
     </Section>
   );
 }

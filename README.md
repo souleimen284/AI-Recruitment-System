@@ -99,7 +99,7 @@ data/
 samples/                       # 4 sample jobs + 16 fictional CVs for testing
 
 frontend/                      # Web app source (React + TypeScript + Tailwind, built with Vite)
-  src/pages/                   # Recruiter app: Jobs, Candidates, Inbox, Insights
+  src/pages/                   # Recruiter app: Jobs, Candidates, Inbox, Decisions, Insights
   src/components/              # Candidate file drawer, shared UI pieces
   src/interview/               # Candidate call screen: controller (voice, turn-taking, recording) + UI
 
@@ -203,8 +203,9 @@ depend on the CDN. If voice detection cannot start, the page falls back to an an
   warning blocks the call ("Warning 1 of 3") until they confirm. The count is kept by the server, so
   reloading the page or reconnecting does not reset it. At the `MAX_PAGE_LEAVES`-th time (default 3)
   the interview stops: the candidate is told why, and is reported as **suspected cheating**
-  (interview score 0, recommendation *reject*, a red "Suspected cheating" label in Candidates and the
-  Inbox). Leaving full screen alone only shows a banner. Watch the recording before a final decision.
+  (interview score 0, AI suggestion *reject*, a red "Suspected cheating" label in Candidates and the
+  Inbox). Leaving full screen alone only shows a banner. The recruiter watches the recording and makes
+  the final decision (see *Your decision* below).
 - If ffmpeg is installed, recordings are remuxed once (no re-encoding) so the player can seek.
 
 - **Microphone and camera access** work on `http://localhost`. To interview someone on another device,
@@ -291,12 +292,19 @@ npm run build    # writes src/web/dist
 ### Jobs
 
 Create a job (title, description, required skills, pass mark) or start from a sample job.
-The job you pick stays selected in the left rail.
+The job you choose is remembered: Candidates, Decisions and Insights each have a job selector next
+to their title.
 
 ### Candidates
 
 Drop PDF/DOCX/TXT CVs (or add the sample CVs). Each CV is parsed, scored and placed in a ranked
 ledger with its CV match against the pass mark, interview score, final score and stage.
+
+Choose one job or *All jobs* next to the title, and filter by stage (CV rejected, invited,
+interviewing, to decide, accepted, on hold, rejected), each with its count; the list downloads as
+CSV. CVs are added and the pass mark changed with one job selected. A candidate's file opens over
+whichever page you are on (Candidates, Decisions, Inbox, Insights) and the browser's Back button
+closes it. API: `GET /candidates`, `GET /candidates/{id}`.
 
 - A file already uploaded for the same job (same content) is skipped instead of being scored twice.
 - Scanned/image-only or corrupted files are rejected with a clear message.
@@ -306,16 +314,55 @@ ledger with its CV match against the pass mark, interview score, final score and
   agent's decisions, the transcript (live during the interview), and the recording with
   integrity signals.
 
+### Your decision (human in the loop)
+
+The AI never makes the final call. When an interview ends, the candidate is marked *Waiting for
+your decision* (with a count next to Candidates in the menu and a *To decide* filter). The candidate
+file shows the AI's suggestion (advance, hold or reject) and the recruiter either confirms it in one
+click or decides differently, which requires a short written reason. Both the AI's suggestion and
+the recruiter's decision are kept, with the date, and a decision can be changed later. This also
+covers interviews stopped for suspected cheating: a person checks the recording and decides.
+
+Insights shows how often the recruiter agreed with the AI and lists every change with its reason;
+a low agreement rate is a sign the AI's suggestions need work for that job. The CSV export includes
+the AI's suggestion, the decision and the reason.
+
+API: `POST /candidates/{id}/decision` with `{"decision": "advance" | "hold" | "reject", "reason": "..."}`
+(reason required when it differs from the AI's suggestion; only after the interview has finished),
+and `DELETE /candidates/{id}/decision` to reopen it.
+
+### Decisions
+
+Who was accepted, put on hold or rejected, for one job or all jobs, with the AI's suggestion next
+to each decision, the reason, the final score and the date. Filter by *To decide*, *Accepted*,
+*On hold* or *Rejected*; the list downloads as CSV. The menu shows how many candidates are
+waiting for your decision. API: `GET /decisions`.
+
 ### Inbox
 
-The simulated outbox of interview invitations, with their status (not opened, opened,
-interviewing now, done). Open the link to take the interview as the candidate.
+The simulated outbox of interview invitations. Filter by job and by status (waiting for the
+candidate, interviewing, done, cheating suspected). Open the link to take the interview as the
+candidate.
 
 ### Insights
 
-Hiring funnel, spread of CV scores against the pass mark, the final ranking with CSV export,
-a fairness check (average score by estimated name origin and by education level), the CV filter's
-precision/recall/F1 on a small labelled set, and the interview agent's decision graph.
+For one job or all jobs:
+
+- **Funnel**: CVs screened, reached the pass mark, interviewed, accepted, with each step's rate.
+- **Several accepted for one job? Choose who to hire.** Their five scores side by side (chart and
+  table); keep everyone, or untick the ones you will not hire and move them to on hold or rejected
+  with a reason.
+- **Accepted compared with the others**: average CV match, AI reading, text similarity, interview
+  and final score of accepted candidates against those put on hold or rejected, and where the gap is
+  largest.
+- **Does a strong CV mean a strong interview?** Every interviewed candidate placed by CV match and
+  interview score, marked by decision; click a mark to open the candidate.
+- **Jobs compared** (All jobs): CVs, pass rate, interviewed, average interview, accepted, to decide.
+- Score spread against the pass mark and the fairness check (one job), agreement between your
+  decisions and the AI, and the CV filter's precision/recall/F1 on a small labelled set.
+
+Chart colours were checked with a colour-blind palette validator, and every chart has its numbers
+beside it in a table or tooltip.
 
 The typed-chat interview API (`/candidates/{id}/interview/start`, `/answer`, `/report`) is still
 available for scripts and tests; candidates use the voice interview.

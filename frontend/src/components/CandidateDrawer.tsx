@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer } from "recharts";
 import { api, type Candidate, type InterviewReport, type Job } from "../lib/api";
 import { initials, isArabic, RECOMMENDATION_TONE, score, stageOf, when } from "../lib/format";
+import DecisionPanel from "./DecisionPanel";
 import { Chip, cx, ScoreRule } from "./ui";
 
 type Tab = "overview" | "interview" | "integrity";
 
-export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { candidate: Candidate; job: Job; rank: number; onClose: () => void }) {
+export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { candidate: Candidate; job: Job; rank: number | null; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
   const panel = useRef<HTMLDivElement>(null);
   const stage = stageOf(c);
@@ -38,7 +39,7 @@ export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { 
             <div className="min-w-0 flex-1">
               <h2 className="text-[22px] font-bold leading-tight tracking-[-0.01em] truncate">{c.name || "Unnamed candidate"}</h2>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-[13.5px] text-ink-soft">
-                <span>Rank {rank} for {job.title}</span>
+                <span>{rank ? `Rank ${rank} for ${job.title}` : job.title}</span>
                 {c.profile.email && <span className="inline-flex items-center gap-1"><Mail size={13} aria-hidden />{c.profile.email}</span>}
                 {c.profile.phone && <span className="inline-flex items-center gap-1"><Phone size={13} aria-hidden />{c.profile.phone}</span>}
               </div>
@@ -68,6 +69,7 @@ export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { 
         </header>
 
         <div className="px-6 py-6">
+          <DecisionPanel candidate={c} />
           {tab === "overview" && <Overview c={c} job={job} />}
           {tab === "interview" && <Interview c={c} />}
           {tab === "integrity" && <Integrity c={c} />}

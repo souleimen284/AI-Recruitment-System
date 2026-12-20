@@ -46,6 +46,10 @@ class Candidate(Base):
     combined_final_score: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
     recommendation: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
     justification_json: Mapped[str] = mapped_column(Text, default="[]")
+    # The recruiter's final decision. The AI's suggestion stays in `recommendation`.
+    human_decision: Mapped[str | None] = mapped_column(String(20), nullable=True, default=None)
+    human_reason: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     job: Mapped["Job"] = relationship(back_populates="candidates")
@@ -128,6 +132,9 @@ NEW_COLUMNS = {
         "combined_final_score": "FLOAT",
         "recommendation": "VARCHAR(20)",
         "file_hash": "VARCHAR(64)",
+        "human_decision": "VARCHAR(20)",
+        "human_reason": "TEXT",
+        "decided_at": "DATETIME",
     },
     "api_jobs": {
         "pass_threshold": "FLOAT",

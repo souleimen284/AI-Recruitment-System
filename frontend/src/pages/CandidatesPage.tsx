@@ -1,98 +1,136 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileUp, FolderOpen } from "lucide-react";
+import { Download, FileUp, FolderOpen } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import CandidateDrawer from "../components/CandidateDrawer";
-import { Button, Chip, cx, Empty, ErrorNote, PageHeader, ScoreRule } from "../components/ui";
+import JobSelect from "../components/JobSelect";
+import { Button, Chip, cx, Empty, ErrorNote, FilterChip, PageHeader, ScoreRule } from "../components/ui";
 import { api, type Candidate } from "../lib/api";
 import { useActiveJob } from "../lib/activeJob";
-import { score, stageOf } from "../lib/format";
-
-type Filter = "all" | "passed" | "interviewed";
-
-export function rankCandidates(list: Candidate[]): Candidate[] {
-  return [...list].sort((a, b) => (b.final_ranking_score ?? b.weighted_score) - (a.final_ranking_score ?? a.weighted_score));
-}
+import { useCandidateFile } from "../lib/candidateFile";
+import { rankCandidates } from "../lib/ranking";
+import { score, STAGE_FILTERS, stageKey, stageOf, type StageKey } from "../lib/format";
 
 export default function CandidatesPage() {
-  const { jobId } = useActiveJob();
+  const { jobId, setJobId } = useActiveJob();
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: api.jobs });
   const job = jobs.data?.find((j) => j.job_id === jobId);
+  useEffect(() => {
+    if (jobs.data && jobId && !job) setJobId(null); // the remembered job was deleted
+  }, [jobs.data, jobId, job, setJobId]);
+  const allJobs = !job;
+  const jobsById = useMemo(() => new Map((jobs.data ?? []).map((j) => [j.job_id, j])), [jobs.data]);
   const candidates = useQuery({
-    queryKey: ["candidates", jobId],
-    queryFn: () => api.candidates(jobId!),
-    enabled: !!jobId,
+    queryKey: ["candidates", allJobs ? "all" : job.job_id],
+    queryFn: () => (allJobs ? api.allCandidates() : api.candidates(job.job_id)),
     refetchInterval: (q) => ((q.state.data ?? []).some((c) => c.invitation_status === "in_progress") ? 5000 : 20000),
   });
   const [params, setParams] = useSearchParams();
-  const openId = Number(params.get("c")) || null;
-  const [filter, setFilter] = useState<Filter>("all");
+  const stage = (params.get("stage") as StageKey | null) ?? null;
+  const setStage = (value: StageKey | null) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set("stage", value);
+    else next.delete("stage");
+    setParams(next);
+  };
+  const file = useCandidateFile();
 
   const ranked = useMemo(() => rankCandidates(candidates.data ?? []), [candidates.data]);
-  const shown = ranked.filter((c) => filter === "all" || (filter === "passed" ? c.passed_filter : c.interview_complete));
-  const open = ranked.find((c) => c.candidate_id === openId) ?? null;
+  // Rank inside each candidate's own job, also when all jobs are listed.
+  const rankInJob = useMemo(() => {
+    const seen = new Map<number | null, number>();
+    const ranks = new Map<number, number>();
+    for (const c of ranked) {
+      const n = (seen.get(c.job_id) ?? 0) + 1;
+      seen.set(c.job_id, n);
+      ranks.set(c.candidate_id, n);
+    }
+    return ranks;
+  }, [ranked]);
+  const counts = useMemo(() => {
+    const result = new Map<StageKey, number>();
+    for (const c of ranked) result.set(stageKey(c), (result.get(stageKey(c)) ?? 0) + 1);
+    return result;
+  }, [ranked]);
+  const shown = stage ? ranked.filter((c) => stageKey(c) === stage) : ranked;
 
-  if (!jobId || (jobs.data && !job)) {
+  if (jobs.data && !jobs.data.length) {
     return (
       <>
         <PageHeader title="Candidates" />
-        <Empty title="Choose a job first" action={<Link to="/jobs" className="text-door font-medium">Go to jobs</Link>}>
-          Candidates are screened against a job description, so pick or create the job you are hiring for.
+        <Empty title="No jobs yet" action={<Link to="/jobs" className="text-door font-medium">Create a job</Link>}>
+          CVs are screened against a job description, so start by creating the job you are hiring for.
         </Empty>
       </>
     );
   }
 
-  const counts = {
-    all: ranked.length,
-    passed: ranked.filter((c) => c.passed_filter).length,
-    interviewed: ranked.filter((c) => c.interview_complete).length,
-  };
+  const total = ranked.length;
+  const passed = ranked.filter((c) => c.passed_filter).length;
+  const interviewed = ranked.filter((c) => c.interview_complete).length;
 
   return (
     <>
       <PageHeader
-        title={job?.title ?? "Candidates"}
+        title="Candidates"
+        control={<JobSelect value={job?.job_id ?? null} allowAll onChange={setJobId} />}
         context={
-          ranked.length
-            ? `${counts.all} CVs screened, ${counts.passed} reached the pass mark, ${counts.interviewed} interviewed.`
-            : "Add CVs to screen them against this job."
+          total
+            ? `${total} CVs screened, ${passed} reached the pass mark, ${interviewed} interviewed.` + (allJobs ? " Choose a job to add CVs." : "")
+            : allJobs ? "Choose a job to add CVs." : "Add CVs to screen them against this job."
         }
         actions={job && <PassMark jobId={job.job_id} value={job.pass_threshold} />}
       />
 
-      <Intake jobId={jobId} hasCandidates={ranked.length > 0} />
-
+      {job && <Intake jobId={job.job_id} hasCandidates={total > 0} />}
       {candidates.isError && <ErrorNote error={candidates.error} />}
 
-      {ranked.length > 0 && (
+      {total > 0 && (
         <>
-          <div className="mt-8 mb-2 flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Filter candidates">
-            {(["all", "passed", "interviewed"] as Filter[]).map((key) => (
-              <button
-                key={key}
-                role="tab"
-                aria-selected={filter === key}
-                onClick={() => setFilter(key)}
-                className={cx("px-3 h-8 rounded-md text-[14px] cursor-pointer whitespace-nowrap", filter === key ? "bg-ink text-paper" : "text-ink-soft hover:bg-paper")}
-              >
-                {{ all: "All", passed: "Reached pass mark", interviewed: "Interviewed" }[key]}
-                <span className="ml-1.5 tnum opacity-70">{counts[key]}</span>
-              </button>
-            ))}
+          <div className="mt-6 mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by stage">
+            <FilterChip active={!stage} onClick={() => setStage(null)} label="All" count={total} />
+            {STAGE_FILTERS.map((s) => {
+              const n = counts.get(s.key) ?? 0;
+              if (!n && stage !== s.key) return null;
+              return (
+                <FilterChip
+                  key={s.key}
+                  active={stage === s.key}
+                  onClick={() => setStage(stage === s.key ? null : s.key)}
+                  label={s.label}
+                  title={"help" in s ? s.help : undefined}
+                  count={n}
+                />
+              );
+            })}
+            <Button variant="quiet" className="ml-auto h-8" icon={<Download size={15} />} onClick={() => downloadCsv(job?.title ?? "all jobs", shown)}>
+              CSV
+            </Button>
           </div>
           <Ledger
             candidates={shown}
-            passMark={job?.pass_threshold ?? 60}
-            selectedId={openId}
-            onOpen={(id) => setParams({ c: String(id) })}
+            showJob={allJobs}
+            passMarkOf={(c) => jobsById.get(c.job_id ?? -1)?.pass_threshold ?? 60}
+            rankOf={(c) => rankInJob.get(c.candidate_id) ?? 0}
+            selectedId={file.openId}
+            onOpen={file.open}
           />
         </>
       )}
-
-      {open && job && <CandidateDrawer candidate={open} job={job} rank={ranked.indexOf(open) + 1} onClose={() => setParams({})} />}
     </>
   );
+}
+
+function downloadCsv(title: string, candidates: Candidate[]) {
+  const header = ["job", "name", "file", "stage", "cv_match", "ai_score", "similarity", "interview", "final", "ai_suggestion", "decision", "decision_reason"];
+  const quote = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const rows = candidates.map((c) =>
+    [c.job_title, c.name, c.filename, stageOf(c).label, c.weighted_score, c.llm_score, c.similarity_score, c.interview_score, c.final_ranking_score, c.recommendation, c.human_decision, c.human_reason].map(quote).join(","),
+  );
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["\ufeff" + [header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" }));
+  link.download = `candidates ${title.replace(/[^\w\- ]+/g, "").trim() || "export"}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 function PassMark({ jobId, value }: { jobId: number; value: number }) {
@@ -103,7 +141,7 @@ function PassMark({ jobId, value }: { jobId: number; value: number }) {
     mutationFn: (v: number) => api.setThreshold(jobId, v),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      queryClient.invalidateQueries({ queryKey: ["candidates", jobId] });
+      queryClient.invalidateQueries({ queryKey: ["candidates"] });
       queryClient.invalidateQueries({ queryKey: ["mailbox"] });
     },
   });
@@ -185,12 +223,12 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
       className={cx(
         "rounded-lg border border-dashed transition-colors",
         dragging ? "border-door bg-door-tint" : "border-rule-strong bg-paper/70",
-        hasCandidates ? "px-5 py-4" : "px-8 py-10",
+        hasCandidates ? "px-4 py-2.5" : "px-8 py-10",
       )}
     >
       <input ref={input} type="file" multiple accept={ACCEPT} hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
       {busy ? (
-        <div aria-live="polite">
+        <div aria-live="polite" className={cx(hasCandidates && "py-1")}>
           <div className="flex justify-between text-[14px] mb-2">
             <span className="font-medium">{progress.label}</span>
             <span className="tnum text-ink-soft">{progress.done} of {progress.total}</span>
@@ -198,10 +236,15 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
           <ScoreRule value={(progress.done / progress.total) * 100} />
           <p className="text-[13px] text-ink-faint mt-2">Each CV is parsed and scored by the AI; this takes a few seconds per file.</p>
         </div>
+      ) : hasCandidates ? (
+        <p className="text-[14px] text-ink-soft">
+          Drop more CVs here, or{" "}
+          <button onClick={() => input.current?.click()} className="text-door font-medium hover:underline cursor-pointer">choose files</button>.
+        </p>
       ) : (
-        <div className={cx("flex gap-4", hasCandidates ? "items-center flex-wrap" : "flex-col items-center text-center")}>
-          <div className={cx(hasCandidates ? "flex-1 min-w-[220px]" : "")}>
-            <p className={cx("font-medium", !hasCandidates && "text-[17px]")}>Drop CVs here to screen them</p>
+        <div className="flex flex-col items-center text-center gap-4">
+          <div>
+            <p className="font-medium text-[17px]">Drop CVs here to screen them</p>
             <p className="text-[13.5px] text-ink-soft">PDF, DOCX or TXT. Candidates at or above the pass mark get an interview invitation in the inbox.</p>
           </div>
           <div className="flex gap-2 flex-wrap justify-center">
@@ -218,15 +261,24 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
   );
 }
 
-function Ledger({ candidates, passMark, selectedId, onOpen }: { candidates: Candidate[]; passMark: number; selectedId: number | null; onOpen: (id: number) => void }) {
+type LedgerProps = {
+  candidates: Candidate[];
+  showJob: boolean;
+  passMarkOf: (c: Candidate) => number;
+  rankOf: (c: Candidate) => number;
+  selectedId: number | null;
+  onOpen: (id: number) => void;
+};
+
+function Ledger({ candidates, showJob, passMarkOf, rankOf, selectedId, onOpen }: LedgerProps) {
   if (!candidates.length) return <p className="text-ink-soft py-6">No candidates in this view.</p>;
   return (
     <div className="border-t border-rule-strong">
       <div className="hidden md:grid grid-cols-[2.5rem_minmax(0,1.6fr)_minmax(0,1.2fr)_5.5rem_5.5rem_10rem] gap-4 px-2 py-2 text-[12.5px] text-ink-faint border-b border-rule">
-        <span>Rank</span><span>Candidate</span><span>CV match</span><span className="text-right">Interview</span><span className="text-right">Final</span><span>Stage</span>
+        <span title="Rank inside its job">Rank</span><span>Candidate</span><span>CV match</span><span className="text-right">Interview</span><span className="text-right">Final</span><span>Stage</span>
       </div>
       <ol>
-        {candidates.map((c, i) => {
+        {candidates.map((c) => {
           const stage = stageOf(c);
           return (
             <li key={c.candidate_id}>
@@ -238,15 +290,15 @@ function Ledger({ candidates, passMark, selectedId, onOpen }: { candidates: Cand
                   !c.passed_filter && "text-ink-soft",
                 )}
               >
-                <span className="tnum text-ink-faint">{i + 1}</span>
+                <span className="tnum text-ink-faint">{rankOf(c)}</span>
                 <span className="min-w-0">
                   <span className="block font-medium truncate text-ink">{c.name || "Unnamed candidate"}</span>
-                  <span className="block text-[12.5px] text-ink-faint truncate">{c.filename}</span>
+                  <span className="block text-[12.5px] text-ink-faint truncate">{showJob ? c.job_title : c.filename}</span>
                 </span>
                 <span className="md:hidden"><Chip tone={stage.tone} dot={stage.tone === "bloom"}>{stage.label}</Chip></span>
                 <span className="col-start-2 col-span-2 md:col-auto flex items-center gap-3">
                   <span className="tnum w-7 text-right font-medium text-ink">{score(c.weighted_score)}</span>
-                  <span className="flex-1"><ScoreRule value={c.weighted_score} passMark={passMark} tone={c.passed_filter ? "door" : "muted"} /></span>
+                  <span className="flex-1"><ScoreRule value={c.weighted_score} passMark={passMarkOf(c)} tone={c.passed_filter ? "door" : "muted"} /></span>
                 </span>
                 <span className="hidden md:block text-right tnum">{score(c.interview_score)}</span>
                 <span className="hidden md:block text-right tnum font-bold text-ink">{score(c.final_ranking_score)}</span>
