@@ -340,14 +340,29 @@ waiting for your decision. API: `GET /decisions`.
 
 ### Inbox
 
-The simulated outbox of interview invitations, with their status (not opened, opened,
-interviewing now, done). Open the link to take the interview as the candidate.
+The simulated outbox of interview invitations. Filter by job and by status (waiting for the
+candidate, interviewing, done, cheating suspected). Open the link to take the interview as the
+candidate.
 
 ### Insights
 
-Per job: hiring funnel, spread of CV scores against the pass mark, how often your decisions agreed
-with the AI, a fairness check (average score by estimated name origin and by education level), and
-the CV filter's precision/recall/F1 on a small labelled set.
+For one job or all jobs:
+
+- **Funnel**: CVs screened, reached the pass mark, interviewed, accepted, with each step's rate.
+- **Several accepted for one job? Choose who to hire.** Their five scores side by side (chart and
+  table); keep everyone, or untick the ones you will not hire and move them to on hold or rejected
+  with a reason.
+- **Accepted compared with the others**: average CV match, AI reading, text similarity, interview
+  and final score of accepted candidates against those put on hold or rejected, and where the gap is
+  largest.
+- **Does a strong CV mean a strong interview?** Every interviewed candidate placed by CV match and
+  interview score, marked by decision; click a mark to open the candidate.
+- **Jobs compared** (All jobs): CVs, pass rate, interviewed, average interview, accepted, to decide.
+- Score spread against the pass mark and the fairness check (one job), agreement between your
+  decisions and the AI, and the CV filter's precision/recall/F1 on a small labelled set.
+
+Chart colours were checked with a colour-blind palette validator, and every chart has its numbers
+beside it in a table or tooltip.
 
 The typed-chat interview API (`/candidates/{id}/interview/start`, `/answer`, `/report`) is still
 available for scripts and tests; candidates use the voice interview.

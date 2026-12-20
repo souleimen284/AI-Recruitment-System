@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
-import { Button, Chip, cx, Empty, ErrorNote, PageHeader } from "../components/ui";
+import { useSearchParams } from "react-router-dom";
+import JobSelect from "../components/JobSelect";
+import { Button, Chip, cx, Empty, ErrorNote, FilterChip, PageHeader } from "../components/ui";
+import { useActiveJob } from "../lib/activeJob";
 import { api, type MailItem } from "../lib/api";
 import { useCandidateFile } from "../lib/candidateFile";
 import { score, when, type Stage } from "../lib/format";
@@ -9,9 +12,19 @@ import { score, when, type Stage } from "../lib/format";
 const STATUS: Record<MailItem["status"], { label: string; tone: Stage["tone"] }> = {
   sent: { label: "Not opened", tone: "muted" },
   opened: { label: "Opened", tone: "door" },
-  in_progress: { label: "Interviewing now", tone: "bloom" },
-  completed: { label: "Interview done", tone: "olive" },
+  in_progress: { label: "Interviewing", tone: "bloom" },
+  completed: { label: "Done", tone: "olive" },
 };
+
+type Show = "all" | "waiting" | "interviewing" | "done" | "cheating";
+
+const FILTERS: { key: Show; label: string; title: string; match: (m: MailItem) => boolean }[] = [
+  { key: "all", label: "All", title: "Every invitation", match: () => true },
+  { key: "waiting", label: "Waiting for the candidate", title: "Not opened, or opened but not started", match: (m) => m.status === "sent" || m.status === "opened" },
+  { key: "interviewing", label: "Interviewing", title: "Interview in progress", match: (m) => m.status === "in_progress" },
+  { key: "done", label: "Done", title: "Interview finished", match: (m) => m.status === "completed" && !m.cheating_suspected },
+  { key: "cheating", label: "Cheating suspected", title: "Interview stopped for leaving the page", match: (m) => m.cheating_suspected },
+];
 
 export default function InboxPage() {
   const mail = useQuery({
@@ -20,7 +33,18 @@ export default function InboxPage() {
     refetchInterval: (q) => ((q.state.data ?? []).some((m) => m.status === "in_progress") ? 4000 : 15000),
   });
   const [selected, setSelected] = useState<number | null>(null);
-  const items = mail.data ?? [];
+  const { jobId, setJobId } = useActiveJob();
+  const [params, setParams] = useSearchParams();
+  const show = (FILTERS.find((f) => f.key === params.get("show"))?.key ?? "all") as Show;
+  const setShow = (value: Show) => {
+    const next = new URLSearchParams(params);
+    if (value === "all") next.delete("show");
+    else next.set("show", value);
+    setParams(next);
+  };
+  const everything = mail.data ?? [];
+  const inJob = jobId && everything.some((m) => m.job_id === jobId) ? everything.filter((m) => m.job_id === jobId) : everything;
+  const items = inJob.filter(FILTERS.find((f) => f.key === show)!.match);
   const current = items.find((m) => m.invitation_id === selected) ?? items[0];
   const file = useCandidateFile();
 
@@ -28,18 +52,30 @@ export default function InboxPage() {
     <>
       <PageHeader
         title="Inbox"
+        control={<JobSelect value={inJob !== everything ? jobId : null} allowAll onChange={setJobId} />}
         context="Invitations sent to candidates who reached the pass mark. In this demo nothing is emailed: open the link here to take the interview as the candidate."
       />
       <ErrorNote error={mail.error} />
+      {!!inJob.length && (
+        <div className="mb-4 flex flex-wrap gap-1.5" role="group" aria-label="Filter invitations">
+          {FILTERS.map((f) => {
+            const n = inJob.filter(f.match).length;
+            if (!n && f.key !== "all" && show !== f.key) return null;
+            return <FilterChip key={f.key} active={show === f.key} onClick={() => setShow(f.key)} label={f.label} title={f.title} count={n} />;
+          })}
+        </div>
+      )}
       {mail.isLoading ? (
         <p className="text-ink-soft">Loading…</p>
-      ) : !items.length ? (
+      ) : !inJob.length ? (
         <Empty title="No invitations yet">Invitations appear here as soon as a screened CV reaches its job's pass mark.</Empty>
+      ) : !items.length ? (
+        <p className="text-ink-soft py-8">No invitations here.</p>
       ) : (
         <div className="grid lg:grid-cols-[minmax(0,22rem)_1fr] border border-rule rounded-lg bg-paper overflow-hidden min-h-[560px]">
           <ul className="border-b lg:border-b-0 lg:border-r border-rule max-h-[70vh] overflow-y-auto">
             {items.map((m) => {
-              const status = m.cheating_suspected ? { label: "Suspected cheating", tone: "brick" as const } : STATUS[m.status];
+              const status = m.cheating_suspected ? { label: "Cheating suspected", tone: "brick" as const } : STATUS[m.status];
               const active = current?.invitation_id === m.invitation_id;
               return (
                 <li key={m.invitation_id}>

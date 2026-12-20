@@ -5,75 +5,95 @@ import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer,
 import { Button, Empty, ErrorNote, PageHeader, Section } from "../components/ui";
 import { api, type Candidate, type GroupStats } from "../lib/api";
 import { useActiveJob } from "../lib/activeJob";
-import { DECISION_WORD, score } from "../lib/format";
+import { DECISION_WORD } from "../lib/format";
 import { rankCandidates } from "../lib/ranking";
 import JobSelect from "../components/JobSelect";
 import { useCandidateFile } from "../lib/candidateFile";
+import FinalChoice from "../components/FinalChoice";
+import { AcceptedVsOthers, CvVersusInterview, JobsCompared } from "../components/InsightCharts";
 
 export default function InsightsPage() {
-  const { jobId: remembered, setJobId } = useActiveJob();
+  const { jobId, setJobId } = useActiveJob();
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: api.jobs });
-  // Insights are per job: use the remembered job, or the first one when "All jobs" was chosen.
-  const job = jobs.data?.find((j) => j.job_id === remembered) ?? jobs.data?.[0];
-  const jobId = job?.job_id ?? null;
-  const candidates = useQuery({ queryKey: ["candidates", jobId], queryFn: () => api.candidates(jobId!), enabled: !!jobId });
+  const job = jobs.data?.find((j) => j.job_id === jobId);
+  const candidates = useQuery({
+    queryKey: ["candidates", job ? job.job_id : "all"],
+    queryFn: () => (job ? api.candidates(job.job_id) : api.allCandidates()),
+    enabled: !!jobs.data?.length,
+  });
   const ranked = useMemo(() => rankCandidates(candidates.data ?? []), [candidates.data]);
 
-  if (!jobId || !job) {
+  if (!jobs.data?.length) {
     return (
       <>
         <PageHeader title="Insights" />
-        {jobs.isLoading ? <p className="text-ink-soft">Loading…</p> : <Empty title="No jobs yet" action={<Link to="/jobs" className="text-door font-medium">Create a job</Link>}>Insights are calculated per job.</Empty>}
+        {jobs.isLoading ? <p className="text-ink-soft">Loading…</p> : <Empty title="No jobs yet" action={<Link to="/jobs" className="text-door font-medium">Create a job</Link>}>Insights appear once CVs are screened for a job.</Empty>}
       </>
     );
   }
 
   const passed = ranked.filter((c) => c.passed_filter);
   const interviewed = ranked.filter((c) => c.interview_complete);
-  const advance = interviewed.filter((c) => c.human_decision === "advance");
-  const avg = (list: Candidate[], pick: (c: Candidate) => number | null) => {
-    const values = list.map(pick).filter((v): v is number => v != null);
-    return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
-  };
-
+  const accepted = ranked.filter((c) => c.human_decision === "advance");
+  const rate = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "–");
   const funnel = [
-    { label: "CVs screened", value: ranked.length },
-    { label: "Reached the pass mark", value: passed.length },
-    { label: "Interviewed", value: interviewed.length },
-    { label: "You accepted", value: advance.length },
+    { label: "CVs screened", value: ranked.length, note: job ? `Pass mark ${Math.round(job.pass_threshold)}` : `${new Set(ranked.map((c) => c.job_id)).size} jobs` },
+    { label: "Reached the pass mark", value: passed.length, note: `${rate(passed.length, ranked.length)} of CVs` },
+    { label: "Interviewed", value: interviewed.length, note: `${rate(interviewed.length, passed.length)} of those invited` },
+    { label: "Accepted", value: accepted.length, note: `${rate(accepted.length, interviewed.length)} of those interviewed` },
   ];
+  // Jobs where more than one candidate is accepted: compare them and choose.
+  const acceptedByJob = [...new Set(accepted.map((c) => c.job_id))]
+    .map((id) => ({ id, title: accepted.find((c) => c.job_id === id)?.job_title ?? "", list: accepted.filter((c) => c.job_id === id) }))
+    .filter((g) => g.list.length > 1);
 
   return (
     <>
-      <PageHeader
-        title="Insights"
-        control={<JobSelect value={job.job_id} onChange={(id) => id && setJobId(id)} />}
-        context={`Average CV match ${score(avg(ranked, (c) => c.weighted_score))}, average interview ${score(avg(interviewed, (c) => c.interview_score))}.`}
-      />
+      <PageHeader title="Insights" control={<JobSelect value={job?.job_id ?? null} allowAll onChange={setJobId} />} />
 
       {!ranked.length ? (
-        <Empty title="No candidates yet" action={<Link to="/candidates" className="text-door font-medium">Add CVs</Link>}>Screen some CVs for this job to see the funnel, rankings and fairness checks.</Empty>
+        <Empty title="No candidates yet" action={<Link to="/candidates" className="text-door font-medium">Add CVs</Link>}>Screen some CVs to see the funnel, comparisons and fairness checks.</Empty>
       ) : (
         <>
           <ol className="grid grid-cols-2 lg:grid-cols-4 border-y border-rule" aria-label="Hiring funnel">
-            {funnel.map((step, i) => (
+            {funnel.map((step) => (
               <li key={step.label} className="py-5 px-4 border-rule [&:not(:first-child)]:lg:border-l odd:border-r lg:odd:border-r-0">
                 <div className="text-[36px] font-bold tnum leading-none">{step.value}</div>
                 <div className="text-[14px] text-ink-soft mt-1.5">{step.label}</div>
-                {i > 0 && funnel[i - 1].value > 0 && (
-                  <div className="text-[12.5px] text-ink-faint tnum">{Math.round((step.value / funnel[i - 1].value) * 100)}% of the step before</div>
-                )}
+                <div className="text-[12.5px] text-ink-faint">{step.note}</div>
               </li>
             ))}
           </ol>
 
-          <Section title="How CV scores are spread" aside={<span className="text-[13px] text-ink-faint">The line is the pass mark, {Math.round(job.pass_threshold)}</span>}>
-            <Distribution candidates={ranked} passMark={job.pass_threshold} />
+          {acceptedByJob.map((g) => <FinalChoice key={g.id} jobTitle={g.title} accepted={g.list} />)}
+
+          <Section title="Accepted compared with the others" aside={<span className="text-[13px] text-ink-faint">Average scores after the interview</span>}>
+            <AcceptedVsOthers candidates={ranked} />
           </Section>
+
+          <Section title="Does a strong CV mean a strong interview?" aside={<span className="text-[13px] text-ink-faint">Each mark is one interviewed candidate; click to open</span>}>
+            <CvVersusInterview candidates={ranked} />
+          </Section>
+
+          {!job && (
+            <Section title="Jobs compared">
+              <JobsCompared jobs={jobs.data} candidates={ranked} />
+            </Section>
+          )}
+
+          {job && (
+            <Section title="How CV scores are spread" aside={<span className="text-[13px] text-ink-faint">The line is the pass mark, {Math.round(job.pass_threshold)}</span>}>
+              <Distribution candidates={ranked} passMark={job.pass_threshold} />
+            </Section>
+          )}
 
           <Agreement candidates={ranked} />
 
-          <BiasAudit jobId={jobId} />
+          {job ? (
+            <BiasAudit jobId={job.job_id} />
+          ) : (
+            <Section title="Fairness check"><p className="text-[14px] text-ink-soft">Choose one job above: fairness is checked among candidates for the same job.</p></Section>
+          )}
         </>
       )}
 
