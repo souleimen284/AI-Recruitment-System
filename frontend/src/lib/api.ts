@@ -142,6 +142,24 @@ export type SampleJob = {
   expected?: Record<string, string[]>;
 };
 
+export type DecisionRow = {
+  candidate_id: number;
+  name: string | null;
+  filename: string;
+  job_id: number;
+  job_title: string;
+  decision: Decision3 | null;
+  reason: string | null;
+  decided_at: string | null;
+  ai_suggestion: Decision3 | null;
+  ai_overridden: boolean;
+  cv_score: number;
+  interview_score: number | null;
+  final_score: number | null;
+  cheating_suspected: boolean;
+  interview_finished_at: string | null;
+};
+
 export type Health = { status: string; llm_configured: boolean; llm_working?: boolean; llm_error?: string | null };
 
 export class ApiError extends Error {
@@ -198,6 +216,7 @@ export const api = {
   decide: (candidateId: number, decision: Decision3, reason: string) =>
     request<Candidate>(`/candidates/${candidateId}/decision`, { method: "POST", body: JSON.stringify({ decision, reason }) }),
   reopenDecision: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}/decision`, { method: "DELETE" }),
+  decisions: () => request<DecisionRow[]>("/decisions"),
   mailbox: (jobId?: number) => request<MailItem[]>(`/mailbox${jobId ? `?job_id=${jobId}` : ""}`),
   proctoring: (candidateId: number) => request<Proctoring>(`/candidates/${candidateId}/proctoring`),
   breakdown: (candidateId: number) => request<Breakdown>(`/candidates/${candidateId}/breakdown`),

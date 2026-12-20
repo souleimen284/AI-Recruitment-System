@@ -790,3 +790,60 @@ def reopen_decision(candidate_id: int, db: Session = Depends(get_db)) -> Candida
     candidate.human_decision = candidate.human_reason = candidate.decided_at = None
     db.commit()
     return _candidate_detail(db, candidate)
+
+
+class DecisionRow(BaseModel):
+    candidate_id: int
+    name: str | None
+    filename: str
+    job_id: int
+    job_title: str
+    decision: str | None  # None: interview finished, waiting for the recruiter
+    reason: str | None
+    decided_at: datetime | None
+    ai_suggestion: str | None
+    ai_overridden: bool
+    cv_score: float
+    interview_score: float | None
+    final_score: float | None
+    cheating_suspected: bool
+    interview_finished_at: datetime | None
+
+
+@app.get("/decisions", response_model=list[DecisionRow])
+def list_decisions(db: Session = Depends(get_db)) -> list[DecisionRow]:
+    """Final decisions across all jobs, plus finished interviews still waiting for one."""
+    finished = {
+        s.candidate_id: s
+        for s in db.query(InterviewSession).filter(InterviewSession.is_complete.is_(True)).order_by(InterviewSession.updated_at)
+    }
+    rows: list[DecisionRow] = []
+    query = db.query(Candidate, Job).join(Job, Candidate.job_id == Job.id)
+    for candidate, job in query.all():
+        session = finished.get(candidate.id)
+        if candidate.human_decision is None and session is None:
+            continue
+        report = _json_loads(session.final_report_json, {}) if session else {}
+        rows.append(
+            DecisionRow(
+                candidate_id=candidate.id,
+                name=candidate.name,
+                filename=candidate.filename,
+                job_id=job.id,
+                job_title=job.title,
+                decision=candidate.human_decision,
+                reason=candidate.human_reason,
+                decided_at=candidate.decided_at,
+                ai_suggestion=candidate.recommendation,
+                ai_overridden=candidate.human_decision is not None and candidate.human_decision != candidate.recommendation,
+                cv_score=candidate.weighted_score or 0.0,
+                interview_score=candidate.interview_score,
+                final_score=candidate.combined_final_score,
+                cheating_suspected=bool((report or {}).get("cheating_suspected")),
+                interview_finished_at=session.updated_at if session else None,
+            )
+        )
+    # Most recent decisions first; candidates still waiting come first of all.
+    epoch = datetime(1970, 1, 1)
+    rows.sort(key=lambda r: (r.decision is not None, -((r.decided_at or r.interview_finished_at or epoch) - epoch).total_seconds()))
+    return rows

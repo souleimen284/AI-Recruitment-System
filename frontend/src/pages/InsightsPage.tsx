@@ -6,7 +6,7 @@ import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer,
 import { Button, Chip, Empty, ErrorNote, PageHeader, Section } from "../components/ui";
 import { api, type Candidate, type GroupStats } from "../lib/api";
 import { useActiveJob } from "../lib/activeJob";
-import { score, stageOf } from "../lib/format";
+import { DECISION_WORD, score, stageOf } from "../lib/format";
 import { rankCandidates } from "./CandidatesPage";
 
 export default function InsightsPage() {
@@ -37,7 +37,7 @@ export default function InsightsPage() {
     { label: "CVs screened", value: ranked.length },
     { label: "Reached the pass mark", value: passed.length },
     { label: "Interviewed", value: interviewed.length },
-    { label: "You advanced", value: advance.length },
+    { label: "You accepted", value: advance.length },
   ];
 
   return (
@@ -181,7 +181,7 @@ function Agreement({ candidates }: { candidates: Candidate[] }) {
                 <li key={c.candidate_id} className="py-2.5 border-b border-rule text-[14px]">
                   <div className="flex flex-wrap items-baseline gap-x-2">
                     <Link to={`/candidates?c=${c.candidate_id}`} className="font-medium hover:text-door">{c.name || c.filename}</Link>
-                    <span className="text-ink-faint">AI: {c.recommendation}, you: {c.human_decision}</span>
+                    <span className="text-ink-faint">AI: {DECISION_WORD[c.recommendation as keyof typeof DECISION_WORD] ?? c.recommendation}, you: {DECISION_WORD[c.human_decision!]}</span>
                   </div>
                   {c.human_reason && <p className="text-ink-soft mt-0.5" dir="auto">{c.human_reason}</p>}
                 </li>

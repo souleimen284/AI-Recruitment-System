@@ -6,7 +6,7 @@ import { DECISION_STAGE, SUGGESTION_LABEL, score, when } from "../lib/format";
 import { Button, Chip, cx, ErrorNote } from "./ui";
 
 const OPTIONS: { value: Decision3; label: string; help: string }[] = [
-  { value: "advance", label: "Advance", help: "Move to the next round" },
+  { value: "advance", label: "Accept", help: "Move to the next round" },
   { value: "hold", label: "Hold", help: "Keep for later review" },
   { value: "reject", label: "Reject", help: "Do not continue" },
 ];
@@ -22,7 +22,10 @@ export default function DecisionPanel({ candidate: c }: { candidate: Candidate }
   const reasonBox = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { setChoice(suggestion); setReason(""); setChanging(false); setShowReasonHint(false); }, [c.candidate_id, suggestion]);
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ["candidates"] });
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["candidates"] });
+    queryClient.invalidateQueries({ queryKey: ["decisions"] });
+  };
   const decide = useMutation({ mutationFn: (d: { decision: Decision3; reason: string }) => api.decide(c.candidate_id, d.decision, d.reason), onSuccess: refresh });
   const reopen = useMutation({ mutationFn: () => api.reopenDecision(c.candidate_id), onSuccess: refresh });
 

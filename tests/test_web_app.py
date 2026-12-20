@@ -118,3 +118,15 @@ def _job(candidate_id: int) -> int:
 
     with SessionLocal() as db:
         return db.get(Candidate, candidate_id).job_id
+
+
+def test_decisions_page_lists_every_job(client):
+    waiting = _interviewed_candidate(client, "advance")
+    decided = _interviewed_candidate(client, "reject")
+    client.post(f"/candidates/{decided}/decision", json={"decision": "hold", "reason": "Good answers, weak CV"})
+    rows = {r["candidate_id"]: r for r in client.get("/decisions").json()}
+    assert rows[waiting]["decision"] is None and rows[waiting]["ai_suggestion"] == "advance"
+    assert rows[decided]["decision"] == "hold" and rows[decided]["ai_overridden"] and rows[decided]["reason"] == "Good answers, weak CV"
+    assert rows[decided]["job_title"] == "Decision test" and rows[decided]["job_id"] != rows[waiting]["job_id"]
+    order = [r["candidate_id"] for r in client.get("/decisions").json()]
+    assert order.index(waiting) < order.index(decided)  # candidates still waiting come first

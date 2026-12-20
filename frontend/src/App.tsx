@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, Briefcase, ChevronsUpDown, Inbox, Users } from "lucide-react";
+import { BarChart3, Briefcase, ChevronsUpDown, ClipboardCheck, Inbox, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { api } from "./lib/api";
 import { useActiveJob } from "./lib/activeJob";
 import { cx } from "./components/ui";
 import CandidatesPage from "./pages/CandidatesPage";
+import DecisionsPage from "./pages/DecisionsPage";
 import InboxPage from "./pages/InboxPage";
 import InsightsPage from "./pages/InsightsPage";
 import JobsPage from "./pages/JobsPage";
@@ -21,6 +22,7 @@ export default function App() {
           <Route path="/jobs" element={<JobsPage />} />
           <Route path="/candidates" element={<CandidatesPage />} />
           <Route path="/inbox" element={<InboxPage />} />
+          <Route path="/decisions" element={<DecisionsPage />} />
           <Route path="/insights" element={<InsightsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
@@ -39,6 +41,7 @@ function Rail() {
     { to: "/jobs", label: "Jobs", icon: Briefcase },
     { to: "/candidates", label: "Candidates", icon: Users, decide: toDecide },
     { to: "/inbox", label: "Inbox", icon: Inbox, badge: mail.data?.length || undefined, live },
+    { to: "/decisions", label: "Decisions", icon: ClipboardCheck },
     { to: "/insights", label: "Insights", icon: BarChart3 },
   ];
   return (

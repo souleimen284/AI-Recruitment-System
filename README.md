@@ -99,7 +99,7 @@ data/
 samples/                       # 4 sample jobs + 16 fictional CVs for testing
 
 frontend/                      # Web app source (React + TypeScript + Tailwind, built with Vite)
-  src/pages/                   # Recruiter app: Jobs, Candidates, Inbox, Insights
+  src/pages/                   # Recruiter app: Jobs, Candidates, Inbox, Decisions, Insights
   src/components/              # Candidate file drawer, shared UI pieces
   src/interview/               # Candidate call screen: controller (voice, turn-taking, recording) + UI
 
@@ -323,6 +323,13 @@ the AI's suggestion, the decision and the reason.
 API: `POST /candidates/{id}/decision` with `{"decision": "advance" | "hold" | "reject", "reason": "..."}`
 (reason required when it differs from the AI's suggestion; only after the interview has finished),
 and `DELETE /candidates/{id}/decision` to reopen it.
+
+### Decisions
+
+One page for every job: who was accepted, put on hold or rejected, with the AI's suggestion next to
+each decision, the reason, the final score and the date. The counts at the top filter the list, a
+job filter narrows it, candidates still waiting for a decision are listed too, and the list
+downloads as CSV. Clicking a row opens the candidate's file. API: `GET /decisions`.
 
 ### Inbox
 

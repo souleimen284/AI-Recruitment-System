@@ -30,13 +30,16 @@ export function stageOf(c: Candidate): Stage {
 
 /** The recruiter's final decision, in the words used everywhere in the app. */
 export const DECISION_STAGE = {
-  advance: { label: "Advancing", tone: "olive" },
+  advance: { label: "Accepted", tone: "olive" },
   hold: { label: "On hold", tone: "amber" },
   reject: { label: "Rejected", tone: "brick" },
 } as const satisfies Record<string, Stage>;
 
 /** What the AI suggests, phrased as a suggestion. */
-export const SUGGESTION_LABEL = { advance: "Advance to the next round", hold: "Hold for review", reject: "Reject" } as const;
+export const SUGGESTION_LABEL = { advance: "Accept for the next round", hold: "Hold for review", reject: "Reject" } as const;
+
+/** Short decision words, e.g. "AI: Reject, you: On hold". */
+export const DECISION_WORD = { advance: "Accept", hold: "Hold", reject: "Reject" } as const;
 
 export const RECOMMENDATION_TONE = { advance: "olive", hold: "amber", reject: "brick" } as const;
 
