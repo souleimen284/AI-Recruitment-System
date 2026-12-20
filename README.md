@@ -1,6 +1,6 @@
 # Automated CV Filtering And Interview System
 
-This project is a recruitment filtering demo that parses uploaded CVs, scores candidates against a job description, runs a chatbot interview, and produces recruiter-facing rankings with explainability and evaluation tools.
+This project is a recruitment filtering demo that parses uploaded CVs, scores candidates against a job description, invites shortlisted candidates to an AI voice interview, and produces recruiter-facing rankings with explainability and evaluation tools.
 
 The system is designed for an academic or prototype presentation. It uses free/local components where possible and keeps the architecture simple enough to run on one machine.
 
@@ -12,17 +12,18 @@ The system is designed for an academic or prototype presentation. It uses free/l
   - local semantic similarity with `sentence-transformers`
   - LLM reasoning with Groq (`openai/gpt-oss-120b`)
 - Rank candidates after the CV filtering stage.
-- Run a dynamic chatbot interview for shortlisted candidates.
 - Invite candidates who pass the CV filter (simulated e-mail) to a live voice interview over WebSocket,
   with answers transcribed by Whisper (Groq) and evaluated by the LangGraph interview agent.
-- nginx reverse proxy in front of the recruiter app, the API and the candidate interview page.
+- nginx reverse proxy in front of the web app, the API and the candidate interview page.
 - Update final ranking after interview completion.
-- Show recruiter dashboard metrics, final recommendations, bias audit, radar chart explanations, and CSV export.
+- Recruiter web app: jobs, candidate ledger with a detailed candidate file (scores, CV profile, interview
+  report, transcript, recording, integrity signals), simulated inbox, and insights (funnel, score
+  spread, fairness check, filter accuracy, CSV export).
 
 ## Tech Stack
 
 - Backend: FastAPI
-- Frontend demo: Streamlit
+- Web app: React 19 + TypeScript + Tailwind CSS (Vite), served by FastAPI; source in `frontend/`
 - Database: SQLite with SQLAlchemy
 - LLM: Groq API using OpenAI-compatible client
 - LLM model: `openai/gpt-oss-120b` (Groq shut down `llama-3.3-70b-versatile` on 2026-08-16; change it with `GROQ_MODEL`)
@@ -31,7 +32,7 @@ The system is designed for an academic or prototype presentation. It uses free/l
 - PDF parsing: `pdfplumber`
 - DOCX parsing: `python-docx`
 - Interview orchestration: LangGraph (state machine agent, see below)
-- Explainability charts: Plotly
+- Charts: Recharts
 - Speech-to-text: OpenAI Whisper (`whisper-large-v3-turbo`) through Groq
 - AI interviewer voice: Piper neural TTS (free, runs locally; English, French, Arabic)
 - Turn-taking: Silero VAD in the browser (`@ricky0123/vad-web`)
@@ -42,8 +43,8 @@ The system is designed for an academic or prototype presentation. It uses free/l
 ## Architecture
 
 ```text
-Streamlit app
-    |
+Web app (React, src/web/dist)  +  candidate interview page
+    |  HTTP + WebSocket
     v
 FastAPI backend
     |
@@ -63,33 +64,32 @@ FastAPI backend
     |
     +-- Evaluation module
           +-- bias audit
-          +-- radar chart breakdown
+          +-- five-axis score breakdown
           +-- synthetic precision/recall/F1 demo
 ```
 
 ## Folder Structure
 
 ```text
-app.py                         # Main 4-page Streamlit demo
 requirements.txt
 .env.example
 
 src/
   config.py                    # Settings read from .env
   llm.py                       # Groq client with automatic OpenRouter fallback
-  api/main.py                  # Main FastAPI backend used by app.py
+  api/main.py                  # FastAPI backend; also serves the web app
   api/db.py                    # SQLAlchemy models (jobs, candidates, interviews, invitations)
   api/common.py                # Helpers shared by the HTTP API and the voice interview
   api/voice.py                 # Invitations, mailbox, candidate page, WebSocket voice interview
   speech.py                    # Whisper speech-to-text through Groq
   tts.py                       # Interviewer voice: Piper (local) / Groq Orpheus / browser
-  web/interview.html           # Candidate page: AI voice, hands-free turn-taking, webcam recording
+  web/dist/                    # Built web app (committed, so no Node.js is needed to run it)
   parsers/cv_parser.py         # CV and job-description parsing
   scoring/scorer.py            # Semantic + LLM scoring engine
   chatbot/interview_graph.py   # LangGraph interview agent: state, nodes, routing, stop policy
   chatbot/interview_bot.py     # Runs one graph turn per API call + JSON persistence
   chatbot/prompts.py           # Interview prompts and multilingual agent messages
-  evaluation/explainer.py      # Bias audit, radar charts, metrics
+  evaluation/explainer.py      # Bias audit, score breakdown, metrics
   samples.py                   # Loads the sample jobs and CVs for the UI
 
 data/
@@ -98,12 +98,15 @@ data/
 
 samples/                       # 4 sample jobs + 16 fictional CVs for testing
 
+frontend/                      # Web app source (React + TypeScript + Tailwind, built with Vite)
+  src/pages/                   # Recruiter app: Jobs, Candidates, Inbox, Insights
+  src/components/              # Candidate file drawer, shared UI pieces
+  src/interview/               # Candidate call screen: controller (voice, turn-taking, recording) + UI
+
 deploy/nginx/nginx.conf        # nginx reverse proxy config (used by docker-compose.yml)
 docker-compose.yml             # Runs nginx in Docker
 
-tests/                         # Interview agent tests (fake LLM, no API key needed)
-
-legacy/                        # Earlier prototype (app/ backend + streamlit_app.py), kept for reference
+tests/                         # API, interview agent and voice interview tests (fake LLM, no API key needed)
 ```
 
 ## Setup
@@ -144,30 +147,30 @@ Other optional settings (see `.env.example`): `PASS_THRESHOLD` (default 60),
 ## Voice Interview (Invitations, WebSocket, Whisper, nginx)
 
 ```text
-CV passes the threshold ──► invitation "e-mail" with a secret link ──► Mailbox page (simulated)
-                                                                        │
-candidate opens http://localhost:8080/interview/<token>  ◄──────────────┘
+CV passes the threshold ──► invitation "e-mail" with a secret link ──► Inbox page (simulated)
+                                                                      │
+candidate opens http://localhost:8080/interview/<token>  ◄────────────┘
         │  nginx :8080
         ▼
   candidate page ──WebSocket /ws/interview/<token>──► FastAPI
      ▲   │ spoken answer (WebM audio)                   │ Whisper (Groq) → text
      │   │                                              │ LangGraph interview agent (Groq LLM)
-     └───┴──── next question (read aloud by the browser) ◄┘
+     └───┴──── next question (spoken by the AI voice)    ◄┘
 ```
 
 - **Invitations.** A candidate is invited automatically when their CV passes the threshold:
   at upload, when the recruiter lowers the threshold, and at startup for candidates who passed
   before this feature existed. Each candidate gets one invitation with an unguessable link. No
-  e-mail is sent: the **Mailbox (simulated)** page shows each e-mail with an *Open interview link* button.
-- **Candidate page.** Questions appear on screen and are read aloud by the browser (in the
-  interview's language). The candidate presses the microphone button, answers, and presses it
-  again; the recording is sent as one binary WebSocket message.
+  e-mail is sent: the **Inbox** page shows each e-mail with a button that opens the interview as the candidate.
+- **Candidate page.** A calm call screen: a ring of light that moves with the interviewer's voice
+  (and with the candidate's while they answer), live captions of each question, a self-view and
+  question progress. The candidate just talks; each answer is sent as one binary WebSocket message.
 - **Transcription.** The backend sends the audio to Groq's Whisper (`WHISPER_MODEL`, default
   `whisper-large-v3-turbo`), with the current question as context to help with technical words.
   The free tier allows about 20 transcriptions per minute.
 - **Agent.** The transcript goes to the same LangGraph agent as the typed interview (follow-ups,
   rephrasing, early stop, language switch). The final report updates the ranking and dashboard.
-  The recruiter can watch the transcript live on the Chatbot Interview page.
+  The recruiter can watch the transcript live in the candidate file.
 - **Resilience.** The interview state is saved after every answer: if the connection drops, the
   candidate presses *Reconnect* and continues where they were. A link cannot be open in two
   windows at once, and a completed interview cannot be answered again.
@@ -193,8 +196,8 @@ depend on the CDN. If voice detection cannot start, the page falls back to an an
   they are excluded from git; delete them when the hiring process ends.
 - **Integrity events** are logged: leaving the tab, switching window, leaving full screen,
   camera stopped, no face visible for ~4 s, more than one face (MediaPipe face detection).
-- The recruiter sees the video, the events and a flag summary on the Chatbot Interview page,
-  the flag count in the Mailbox, and the summary in the interview report. **Flags are hints for a
+- The recruiter sees the video, the events and a flag summary in the candidate file
+  (*Recording and integrity*), the flag count in the Inbox, and the summary in the interview report. **Flags are hints for a
   human to review; they never change the score or the recommendation automatically.**
 - If ffmpeg is installed, recordings are remuxed once (no re-encoding) so the player can seek.
 
@@ -204,18 +207,17 @@ depend on the CDN. If voice detection cannot start, the page falls back to an an
 ### Running it with nginx
 
 1. Start Docker Desktop.
-2. Double-click `run_project.bat` (or run the API, Streamlit and `docker compose up -d`).
+2. Double-click `run_project.bat` (or run the API and `docker compose up -d`).
 3. Open the app through nginx: <http://localhost:8080>. API docs: <http://localhost:8080/api/docs>.
 
 | URL (nginx :8080) | Goes to |
 | --- | --- |
-| `/` | Streamlit recruiter app (port 8501, WebSocket upgraded) |
-| `/interview/<token>` | Candidate interview page (FastAPI, port 8000) |
+| `/` | Recruiter web app and its API calls (FastAPI, port 8000) |
+| `/interview/<token>` | Candidate interview page (FastAPI) |
 | `/ws/interview/<token>` | WebSocket voice interview (1 h read timeout) |
 | `/api/...` | FastAPI REST API (prefix removed), e.g. `/api/health` |
-| `/vendor/...` | Browser libraries for the candidate page (served by FastAPI) |
 
-The API and Streamlit listen on all interfaces so that nginx, inside Docker, can reach them through
+The API listens on all interfaces so that nginx, inside Docker, can reach them through
 `host.docker.internal`. Windows may ask to allow Python through the firewall the first time.
 
 ## Sample Data For Testing
@@ -234,14 +236,12 @@ CVs 15 (accountant) and 16 (sales manager) fit none of the jobs and should score
 
 In the app:
 
-- **Job Setup** has a "Sample jobs" panel: pick one and click *Create this job now*.
-- **Upload & Filter CVs** has a "Sample CVs" panel: upload all (or some) sample CVs in one
-  click. It also shows which CVs are expected to fit the selected sample job.
+- **Jobs** lists the sample jobs under your own: click *Use this job*.
+- **Candidates** has an *Add the 16 sample CVs* button next to the file drop zone.
 
 To change or add samples, edit `samples/generate_samples.py` and run it
 (`pip install reportlab` first; it is only needed for generating the files).
 
-On Windows, `run_project.bat` starts the backend and the Streamlit app in two windows.
 
 ## Run The Tests
 
@@ -260,91 +260,59 @@ Start the FastAPI backend:
 uvicorn src.api.main:app --reload
 ```
 
-Start the Streamlit demo in a second terminal:
-
-```bash
-streamlit run app.py
-```
-
-Use this API URL in the Streamlit sidebar:
-
-```text
-http://localhost:8000
-```
+Open the app at `http://localhost:8000` (or `http://localhost:8080` through nginx).
 
 Useful URLs:
 
-- Streamlit app: `http://localhost:8501`
+- Web app: `http://localhost:8000`
 - API docs: `http://localhost:8000/docs`
 - Health check: `http://localhost:8000/health`
 
-## Streamlit Pages
+### Changing the web app
 
-### 1. Job Setup
+The built app in `src/web/dist` is committed, so running the project needs only Python. To change
+the interface, install Node.js 20+ and:
 
-Create a job by entering:
-
-- job title
-- job description
-- required skills
-
-The app calls:
-
-```text
-POST /jobs
+```bash
+cd frontend
+npm install
+npm run dev      # http://localhost:5173 with live reload (the API must run on port 8000)
+npm run build    # writes src/web/dist
 ```
 
-### 2. Upload & Filter CVs
+## The Web App
 
-Upload multiple PDF/DOCX CVs. The backend parses each CV, scores it, and returns the first ranking.
+### Jobs
 
-- A file that was already uploaded for the same job (same content) is skipped instead of being scored twice.
+Create a job (title, description, required skills, pass mark) or start from a sample job.
+The job you pick stays selected in the left rail.
+
+### Candidates
+
+Drop PDF/DOCX/TXT CVs (or add the sample CVs). Each CV is parsed, scored and placed in a ranked
+ledger with its CV match against the pass mark, interview score, final score and stage.
+
+- A file already uploaded for the same job (same content) is skipped instead of being scored twice.
 - Scanned/image-only or corrupted files are rejected with a clear message.
-- The pass threshold can be changed on this page; candidates are re-classified without re-scoring.
+- Moving the pass mark re-classifies candidates without re-scoring and invites newly passing ones.
+- Clicking a candidate opens their file: scores and a five-axis profile, the AI's reasons, skills,
+  experience and education from the CV, the interview report with every scored answer and the
+  agent's decisions, the transcript (live during the interview), and the recording with
+  integrity signals.
 
-The app calls:
+### Inbox
 
-```text
-POST /jobs/{job_id}/candidates/upload
-```
+The simulated outbox of interview invitations, with their status (not opened, opened,
+interviewing now, done). Open the link to take the interview as the candidate.
 
-### 3. Chatbot Interview
+### Insights
 
-Select a shortlisted candidate and start the chatbot interview. The interview is run by a
-LangGraph agent (see [Interview Agent](#interview-agent-langgraph)) that plans targeted questions
-from the CV and job description, rephrases questions the candidate does not understand, asks
-follow-ups on vague answers, and stops the interview early when the answers are consistently weak.
-The page shows a progress bar, the agent's graph, and, at the end, per-answer scores, strengths,
-concerns, and a log of every decision the agent took.
+Hiring funnel, spread of CV scores against the pass mark, the final ranking with CSV export,
+a fairness check (average score by estimated name origin and by education level), the CV filter's
+precision/recall/F1 on a small labelled set, and the interview agent's decision graph.
 
-The app calls:
-
-```text
-POST /candidates/{candidate_id}/interview/start
-POST /candidates/{candidate_id}/interview/{session_id}/answer
-GET  /candidates/{candidate_id}/interview/{session_id}/report
-```
-
-### 4. Recruiter Dashboard
-
-Shows:
-
-- total CVs uploaded
-- percentage passed after CV filter
-- percentage advanced after chatbot interview
-- ranking after CV filtering
-- ranking after interview
-- candidate details
-- CSV export
-- bias audit
-- synthetic evaluation metrics
-- radar chart explanation
-
-The final ranking uses:
-
-```text
-GET /jobs/{job_id}/final-ranking
-```
+The typed-chat interview API (`/candidates/{id}/interview/start`, `/answer`, `/report`) is still
+available for scripts and tests; candidates use the voice interview.
 
 ## Interview Agent (LangGraph)
 
@@ -455,7 +423,7 @@ Scores in `src/scoring/scorer.py` are normalized to `0-100`. A candidate passes 
 
 ### Interview Score
 
-After the chatbot interview finishes, the final report includes:
+After the interview finishes, the final report includes:
 
 ```text
 final_chat_score: 0-100
@@ -563,30 +531,18 @@ Important production concerns:
 
 ## Recommended Demo Flow
 
-1. Start FastAPI.
-2. Start Streamlit.
-3. Create a job.
-4. Upload one strong CV, one partial CV, and one weak CV.
-5. Show the CV filter ranking.
-6. Start an interview for a shortlisted candidate.
-7. Answer the chatbot questions.
-8. Show the final interview report.
-9. Open the recruiter dashboard.
-10. Compare:
-    - after CV filter ranking
-    - after interview ranking
-11. Show the bias audit and radar chart.
+1. Double-click `run_project.bat` (Docker Desktop running for nginx).
+2. In **Jobs**, click *Use this job* on "Senior Python Backend Developer".
+3. In **Candidates**, click *Add the 16 sample CVs* and show the ranked ledger and the pass mark.
+4. Open a strong candidate's file: scores, profile, the AI's reasons.
+5. In **Inbox**, open that candidate's invitation and take the voice interview.
+6. Back in the candidate file, show the interview report, transcript and recording.
+7. In **Insights**, show the funnel, the ranking after interview and the fairness check.
 
 ## Notes
 
-The main app to present is:
+Start everything with `run_project.bat`, or:
 
 ```bash
-streamlit run app.py
-```
-
-The main backend to present is:
-
-```bash
-uvicorn src.api.main:app --reload
+uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 ```

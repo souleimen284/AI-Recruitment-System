@@ -98,7 +98,8 @@ def test_lowering_threshold_sends_new_invitations(client):
 def test_candidate_page_and_invitation_info(client):
     inv = invite(make_candidate(70, True))
     page = client.get(f"/interview/{inv.token}")
-    assert page.status_code == 200 and "/ws/interview/" in page.text
+    # The React call screen (built into src/web/dist) with the voice-detection scripts it needs.
+    assert page.status_code == 200 and 'id="root"' in page.text and "/vendor/vad/bundle.min.js" in page.text
     assert client.get(f"/invitations/{inv.token}").json()["job_title"] == "Python Developer"
     assert client.get("/invitations/not-a-token").status_code == 404
     assert client.get("/interview/graph").json()["nodes"]  # the graph endpoint is not shadowed

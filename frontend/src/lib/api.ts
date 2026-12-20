@@ -1,0 +1,197 @@
+// Typed client for the FastAPI backend (same origin).
+
+export type Job = {
+  job_id: number;
+  title: string;
+  description: string;
+  requirements: { required_skills?: string[] } | string[] | string | null;
+  pass_threshold: number;
+};
+
+export type TranscriptMessage = { role: "assistant" | "user"; content: string; kind: string };
+
+export type QuestionScore = {
+  question: string;
+  type?: string;
+  competency?: string | null;
+  answer: string;
+  score: number;
+  intent?: string;
+  rationale?: string;
+};
+
+export type Decision = { turn: number; intent: string | null; score: number | null; action: string; reason: string };
+
+export type InterviewReport = {
+  interview_score: number;
+  recommendation: "advance" | "hold" | "reject";
+  overall_impression: string;
+  strengths?: string[];
+  concerns?: string[];
+  ended_early?: boolean;
+  end_reason?: string;
+  end_reason_label?: string;
+  questions_planned?: number;
+  questions_covered?: number;
+  per_question_scores?: QuestionScore[];
+  decisions?: Decision[];
+  language?: string;
+};
+
+export type Candidate = {
+  candidate_id: number;
+  name: string | null;
+  filename: string;
+  similarity_score: number;
+  llm_score: number;
+  weighted_score: number;
+  passed_filter: boolean;
+  interview_score: number | null;
+  final_ranking_score: number | null;
+  recommendation: "advance" | "hold" | "reject" | null;
+  status: string;
+  llm_justification: string[];
+  education: { degree: string | null; institution: string | null; year: number | null }[];
+  interview_session_id: string | null;
+  interview_complete: boolean;
+  interview_messages: TranscriptMessage[];
+  interview_report: InterviewReport | null;
+  interview_progress: { question_number: number; questions_planned: number; answers_scored: number } | null;
+  invitation_status: "sent" | "opened" | "in_progress" | "completed" | null;
+  interview_via_invitation: boolean;
+  profile: {
+    email?: string | null;
+    phone?: string | null;
+    skills?: string[];
+    languages?: string[];
+    certifications?: string[];
+    experience?: { title: string | null; company: string | null; duration_months: number | null }[];
+  };
+};
+
+export type MailItem = {
+  invitation_id: number;
+  candidate_id: number;
+  candidate_name: string | null;
+  job_id: number;
+  job_title: string;
+  to: string;
+  subject: string;
+  body: string;
+  link: string;
+  status: "sent" | "opened" | "in_progress" | "completed";
+  created_at: string | null;
+  opened_at: string | null;
+  completed_at: string | null;
+  interview_score: number | null;
+  recommendation: string | null;
+  integrity_flags: number;
+};
+
+export type Proctoring = {
+  invitation_status: string;
+  consent_at: string | null;
+  counts: Record<string, number>;
+  flags: string[];
+  events: { event: string; label: string; detail: string; at: string | null }[];
+  recordings: { part: number; bytes: number; url: string }[];
+  note: string;
+};
+
+export type GroupStats = Record<string, { count: number; mean: number; variance?: number; min?: number; max?: number }>;
+export type BiasAudit = {
+  disclaimer: string;
+  sample_size: number;
+  warnings: string[];
+  name_origin_stats: GroupStats;
+  education_level_stats: GroupStats;
+};
+
+export type SyntheticEval = {
+  threshold: number;
+  sample_size: number;
+  precision: number;
+  recall: number;
+  f1: number;
+  mean_interview_score_hire?: number;
+  mean_interview_score_reject?: number;
+};
+
+export type Breakdown = { dimensions: Record<string, number>; explanation: string[] };
+
+export type SampleJob = {
+  key: string;
+  title: string;
+  description: string;
+  required_skills: string[];
+  pass_threshold: number;
+  expected?: Record<string, string[]>;
+};
+
+export type Health = { status: string; llm_configured: boolean; llm_working?: boolean; llm_error?: string | null };
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: init?.body && !(init.body instanceof FormData) ? { "Content-Type": "application/json" } : undefined,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const body = await response.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
+    } catch {
+      /* keep statusText */
+    }
+    throw new ApiError(response.status, detail || `Request failed (${response.status})`);
+  }
+  return response.json() as Promise<T>;
+}
+
+export const api = {
+  health: (checkLlm = false) => request<Health>(`/health${checkLlm ? "?check_llm=true" : ""}`),
+  jobs: () => request<Job[]>("/jobs"),
+  createJob: (body: { title: string; description: string; requirements: { required_skills: string[] }; pass_threshold: number }) =>
+    request<{ job_id: number; pass_threshold: number }>("/jobs", { method: "POST", body: JSON.stringify(body) }),
+  setThreshold: (jobId: number, threshold: number) =>
+    request<{ passed: number; total: number }>(`/jobs/${jobId}/threshold`, {
+      method: "PATCH",
+      body: JSON.stringify({ pass_threshold: threshold }),
+    }),
+  candidates: (jobId: number) => request<Candidate[]>(`/jobs/${jobId}/candidates`),
+  uploadCv: (jobId: number, file: File) => {
+    const form = new FormData();
+    form.append("files", file);
+    return request<{ duplicate: boolean; name: string | null; passed_filter: boolean }[]>(
+      `/jobs/${jobId}/candidates/upload`,
+      { method: "POST", body: form },
+    );
+  },
+  samples: () => request<{ jobs: SampleJob[]; cvs: { file: string; bytes: number }[] }>("/samples"),
+  uploadSampleCv: (jobId: number, file: string) =>
+    request<{ duplicate: boolean; name: string | null; passed_filter: boolean }>(
+      `/jobs/${jobId}/samples/${encodeURIComponent(file)}`,
+      { method: "POST" },
+    ),
+  mailbox: (jobId?: number) => request<MailItem[]>(`/mailbox${jobId ? `?job_id=${jobId}` : ""}`),
+  proctoring: (candidateId: number) => request<Proctoring>(`/candidates/${candidateId}/proctoring`),
+  breakdown: (candidateId: number) => request<Breakdown>(`/candidates/${candidateId}/breakdown`),
+  explain: (candidateId: number) => request<Breakdown>(`/candidates/${candidateId}/explain`),
+  biasAudit: (jobId: number) => request<BiasAudit>(`/jobs/${jobId}/bias-audit`),
+  synthetic: (threshold: number) => request<SyntheticEval>(`/evaluation/synthetic?threshold=${threshold}`),
+};
+
+export function requiredSkills(job: Job | undefined): string[] {
+  if (!job || !job.requirements) return [];
+  if (Array.isArray(job.requirements)) return job.requirements.map(String);
+  if (typeof job.requirements === "string") return job.requirements.split(",").map((s) => s.trim()).filter(Boolean);
+  return job.requirements.required_skills ?? [];
+}

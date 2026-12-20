@@ -39,7 +39,6 @@ LLM_MAX_RATE_LIMIT_WAIT = _env_float("LLM_MAX_RATE_LIMIT_WAIT", 60.0)
 OPENROUTER_MODEL = _env("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
 EMBEDDING_MODEL = _env("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 
-# API_DATABASE_URL is separate from DATABASE_URL, which the legacy backend uses.
 API_DATABASE_URL = _env("API_DATABASE_URL", "sqlite:///./data/recruitment_api.db")
 UPLOAD_DIR = Path(_env("UPLOAD_DIR", "./data/uploads"))
 
@@ -103,6 +102,6 @@ MAX_RECORDING_MB = _env_float("MAX_RECORDING_MB", 600.0)
 
 CORS_ORIGINS = [
     origin.strip()
-    for origin in _env("CORS_ORIGINS", "http://localhost:8501,http://127.0.0.1:8501").split(",")
+    for origin in _env("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
     if origin.strip()
 ]

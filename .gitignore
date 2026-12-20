@@ -6,8 +6,7 @@ __pycache__/
 data/*.db
 data/uploads/*
 !data/uploads/.gitkeep
-legacy/data/*.db
-_backup_before_fixes/
+frontend/node_modules/
 # Downloaded voices, generated speech and candidate recordings (personal data) stay local
 data/voices/
 data/tts_cache/

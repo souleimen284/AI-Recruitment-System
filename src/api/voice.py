@@ -201,8 +201,11 @@ def invitation_info(token: str, db: Session = Depends(get_db)) -> dict[str, Any]
 
 @router.get("/interview/{token}", response_class=HTMLResponse, include_in_schema=False)
 def candidate_page(token: str) -> HTMLResponse:
-    """The page the candidate opens from the invitation link."""
-    return HTMLResponse((WEB_DIR / "interview.html").read_text(encoding="utf-8"))
+    """The page the candidate opens from the invitation link (built React app, see frontend/)."""
+    page = WEB_DIR / "dist" / "interview.html"
+    if not page.exists():
+        return HTMLResponse("<p>The interview page is not built. Run npm run build in frontend/.</p>", status_code=503)
+    return HTMLResponse(page.read_text(encoding="utf-8"))
 
 
 def _invitation_or_404(db: Session, token: str) -> Invitation:

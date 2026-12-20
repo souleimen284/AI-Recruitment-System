@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -7,6 +8,8 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -44,8 +47,10 @@ from src.evaluation.explainer import (
     SYNTHETIC_TEST_SET,
     evaluate_filtering_system,
     generate_candidate_breakdown,
+    heuristic_candidate_breakdown,
     run_bias_audit,
 )
+from src.samples import MIME_TYPES, list_sample_cvs, load_sample_jobs
 from src.llm import check_llm, groq_client
 from src.parsers.cv_parser import CVParsingError, parse_cv_file
 from src.scoring.scorer import score_candidate
@@ -75,8 +80,8 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
-# Streamlit calls the API from its server process, so CORS only matters for browser
-# clients. Wildcard origins + credentials is unsafe, so origins are listed explicitly.
+# The web app is served by this API (same origin); CORS only matters for the Vite dev
+# server (npm run dev). Wildcard origins + credentials is unsafe, so origins are listed explicitly.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -150,6 +155,7 @@ class CandidateDetail(BaseModel):
     interview_progress: dict[str, int] | None = None
     invitation_status: str | None = None
     interview_via_invitation: bool = False
+    profile: dict[str, Any] = {}
 
 
 class ShortlistCandidate(BaseModel):
@@ -317,61 +323,68 @@ async def upload_candidates(
 ) -> list[CandidateUploadResult]:
     job = _get_job_or_404(db, job_id)
     results: list[CandidateUploadResult] = []
-
     for upload in files:
         filename, content = await _read_upload(upload)
-        file_hash = hashlib.sha256(content).hexdigest()
-
-        existing = (
-            db.query(Candidate)
-            .filter(Candidate.job_id == job.id, Candidate.file_hash == file_hash)
-            .first()
-        )
-        if existing:
-            results.append(_upload_result(existing, duplicate=True))
-            continue
-
-        path = UPLOAD_DIR / f"{uuid4().hex}_{filename}"
-        path.write_bytes(content)
-        try:
-            parsed_cv = await asyncio.to_thread(parse_cv_file, path, groq_client)
-        except CVParsingError as exc:
-            path.unlink(missing_ok=True)
-            detail = str(exc).replace(path.name, filename)
-            raise HTTPException(status_code=422, detail=detail) from exc
-
-        candidate = Candidate(
-            job_id=job.id,
-            name=parsed_cv.get("full_name") or Path(filename).stem,
-            filename=filename,
-            file_hash=file_hash,
-            parsed_cv_json=_json_dumps(parsed_cv),
-        )
-        db.add(candidate)
-        db.flush()
-
-        parsed_cv["candidate_id"] = candidate.id
-        parsed_cv["name"] = candidate.name
-        score = await asyncio.to_thread(
-            score_candidate,
-            parsed_cv,
-            _job_payload(job),
-            groq_client,
-            _job_threshold(job),
-        )
-        candidate.parsed_cv_json = _json_dumps(parsed_cv)
-        candidate.similarity_score = score["similarity_score"]
-        candidate.llm_score = score["llm_score"]
-        candidate.weighted_score = score["weighted_score"]
-        candidate.passed_filter = score["passed"]
-        candidate.justification_json = _json_dumps(score["justification"])
-        db.flush()
-        ensure_invitation(db, candidate)  # simulated e-mail with the voice interview link
-        db.commit()
-        db.refresh(candidate)
-        results.append(_upload_result(candidate))
-
+        results.append(await ingest_cv(db, job, filename, content))
     return results
+
+
+def _name_from_filename(filename: str) -> str:
+    """Readable fallback name when the CV parser found none: "01_Karim_Mansour.pdf" -> "Karim Mansour"."""
+    stem = re.sub(r"^[\d\s._-]+", "", Path(filename).stem)
+    return re.sub(r"[_\-.]+", " ", stem).strip() or Path(filename).stem
+
+
+async def ingest_cv(db: Session, job: Job, filename: str, content: bytes) -> CandidateUploadResult:
+    """Parse, score and store one CV for a job (shared by uploads and sample CVs)."""
+    file_hash = hashlib.sha256(content).hexdigest()
+    existing = (
+        db.query(Candidate)
+        .filter(Candidate.job_id == job.id, Candidate.file_hash == file_hash)
+        .first()
+    )
+    if existing:
+        return _upload_result(existing, duplicate=True)
+
+    path = UPLOAD_DIR / f"{uuid4().hex}_{filename}"
+    path.write_bytes(content)
+    try:
+        parsed_cv = await asyncio.to_thread(parse_cv_file, path, groq_client)
+    except CVParsingError as exc:
+        path.unlink(missing_ok=True)
+        detail = str(exc).replace(path.name, filename)
+        raise HTTPException(status_code=422, detail=detail) from exc
+
+    candidate = Candidate(
+        job_id=job.id,
+        name=parsed_cv.get("full_name") or _name_from_filename(filename),
+        filename=filename,
+        file_hash=file_hash,
+        parsed_cv_json=_json_dumps(parsed_cv),
+    )
+    db.add(candidate)
+    db.flush()
+
+    parsed_cv["candidate_id"] = candidate.id
+    parsed_cv["name"] = candidate.name
+    score = await asyncio.to_thread(
+        score_candidate,
+        parsed_cv,
+        _job_payload(job),
+        groq_client,
+        _job_threshold(job),
+    )
+    candidate.parsed_cv_json = _json_dumps(parsed_cv)
+    candidate.similarity_score = score["similarity_score"]
+    candidate.llm_score = score["llm_score"]
+    candidate.weighted_score = score["weighted_score"]
+    candidate.passed_filter = score["passed"]
+    candidate.justification_json = _json_dumps(score["justification"])
+    db.flush()
+    ensure_invitation(db, candidate)  # simulated e-mail with the voice interview link
+    db.commit()
+    db.refresh(candidate)
+    return _upload_result(candidate)
 
 
 @app.get("/jobs/{job_id}/shortlist", response_model=list[ShortlistCandidate])
@@ -614,8 +627,25 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
         interview_report=report,
         interview_progress=progress,
         invitation_status=invitation.status if invitation else None,
+        profile=_profile(_json_loads(candidate.parsed_cv_json, {})),
         interview_via_invitation=bool(invitation and session and invitation.session_id == session.id),
     )
+
+
+def _profile(cv: dict[str, Any]) -> dict[str, Any]:
+    """CV highlights shown in the recruiter app (never the raw text)."""
+    return {
+        "email": cv.get("email"),
+        "phone": cv.get("phone"),
+        "skills": (cv.get("skills") or [])[:20],
+        "languages": cv.get("languages") or [],
+        "certifications": cv.get("certifications") or [],
+        "experience": [
+            {k: item.get(k) for k in ("title", "company", "duration_months")}
+            for item in (cv.get("experience") or [])[:6]
+            if isinstance(item, dict)
+        ],
+    }
 
 
 def _get_job_or_404(db: Session, job_id: int) -> Job:
@@ -641,3 +671,65 @@ def _get_interview_or_404(db: Session, session_id: str, candidate_id: int) -> In
 
 # Registered last so /interview/{token} cannot shadow routes such as /interview/graph.
 app.include_router(voice_router)
+
+
+# --- Sample data (fictional jobs and CVs in samples/) -------------------------------------
+
+
+@app.get("/samples")
+def samples() -> dict[str, Any]:
+    """Sample jobs and CVs for testing; the UI creates a job and uploads CVs from here."""
+    return {
+        "jobs": load_sample_jobs(),
+        "cvs": [{"file": path.name, "bytes": path.stat().st_size} for path in list_sample_cvs()],
+    }
+
+
+@app.post("/jobs/{job_id}/samples/{filename}", response_model=CandidateUploadResult)
+async def upload_sample_cv(job_id: int, filename: str, db: Session = Depends(get_db)) -> CandidateUploadResult:
+    """Parse and score one sample CV for a job (the browser cannot read files on the server)."""
+    job = _get_job_or_404(db, job_id)
+    path = next((p for p in list_sample_cvs() if p.name == filename), None)
+    if path is None or path.suffix.lower() not in MIME_TYPES:
+        raise HTTPException(status_code=404, detail="Sample CV not found")
+    return await ingest_cv(db, job, path.name, path.read_bytes())
+
+
+@app.get("/candidates/{candidate_id}/breakdown")
+def candidate_breakdown(candidate_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Five-axis 0-10 breakdown computed from the scores (instant, no LLM call)."""
+    candidate = _get_candidate_or_404(db, candidate_id)
+    session = (
+        db.query(InterviewSession)
+        .filter(InterviewSession.candidate_id == candidate.id, InterviewSession.final_report_json.isnot(None))
+        .order_by(InterviewSession.created_at.desc())
+        .first()
+    )
+    return heuristic_candidate_breakdown(
+        {
+            "weighted_score": candidate.weighted_score,
+            "llm_score": candidate.llm_score,
+            "similarity_score": candidate.similarity_score,
+            "interview_report": _json_loads(session.final_report_json, {}) if session else {},
+        }
+    )
+
+
+# --- The web app (React, built into src/web/dist; source in frontend/) --------------------
+
+WEB_DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
+_NOT_BUILT = (
+    "<!doctype html><title>Recruitment desk</title><p style='font-family:sans-serif;padding:2rem'>"
+    "The web app is not built. Run <code>npm install</code> and <code>npm run build</code> in "
+    "<code>frontend/</code>. The API is available at <a href='/docs'>/docs</a>.</p>"
+)
+
+
+@app.get("/", include_in_schema=False)
+def recruiter_app():
+    index = WEB_DIST / "index.html"
+    return FileResponse(index) if index.exists() else HTMLResponse(_NOT_BUILT)
+
+
+if (WEB_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=WEB_DIST / "assets"), name="assets")
