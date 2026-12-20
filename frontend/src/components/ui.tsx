@@ -57,12 +57,16 @@ export function ScoreRule({ value, passMark, tone = "door" }: { value: number | 
   );
 }
 
-export function PageHeader({ title, context, actions }: { title: string; context?: ReactNode; actions?: ReactNode }) {
+/** Page title with an optional control beside it (e.g. the job), a context line and actions. */
+export function PageHeader({ title, control, context, actions }: { title: string; control?: ReactNode; context?: ReactNode; actions?: ReactNode }) {
   return (
     <header className="flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5 mb-6">
       <div className="min-w-0">
-        <h1 className="text-[30px] leading-[1.15] font-bold tracking-[-0.02em]">{title}</h1>
-        {context && <div className="mt-1 text-ink-soft">{context}</div>}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <h1 className="text-[30px] leading-[1.15] font-bold tracking-[-0.02em]">{title}</h1>
+          {control}
+        </div>
+        {context && <div className="mt-1.5 text-ink-soft">{context}</div>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </header>
@@ -94,4 +98,22 @@ export function Section({ title, aside, children, className }: { title: string; 
 export function ErrorNote({ error }: { error: unknown }) {
   if (!error) return null;
   return <p className="text-brick text-[14px] mt-2">{error instanceof Error ? error.message : String(error)}</p>;
+}
+
+/** One choice in a row of filters, with how many items it holds. */
+export function FilterChip({ active, onClick, label, count, title }: { active: boolean; onClick: () => void; label: string; count: number; title?: string }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={active}
+      title={title}
+      className={cx(
+        "px-3 h-8 rounded-full border text-[13.5px] cursor-pointer whitespace-nowrap",
+        active ? "bg-ink text-paper border-ink" : "border-rule-strong text-ink-soft hover:border-door hover:text-door bg-paper/60",
+      )}
+    >
+      {label}
+      <span className="ml-1.5 tnum opacity-70">{count}</span>
+    </button>
+  );
 }

@@ -292,17 +292,19 @@ npm run build    # writes src/web/dist
 ### Jobs
 
 Create a job (title, description, required skills, pass mark) or start from a sample job.
-The job you pick stays selected in the left rail.
+The job you choose is remembered: Candidates, Decisions and Insights each have a job selector next
+to their title.
 
 ### Candidates
 
 Drop PDF/DOCX/TXT CVs (or add the sample CVs). Each CV is parsed, scored and placed in a ranked
 ledger with its CV match against the pass mark, interview score, final score and stage.
 
-Two filters sit above the list: **Job** (one job, or *All jobs* to see every candidate with the
-job they applied for) and **Stage** (rejected at CV screening, invited, interviewing now, waiting for
-your decision, accepted, on hold, rejected after interview), each with its count. CVs are added and
-pass marks changed with one job selected. API: `GET /candidates` lists every job's candidates.
+Choose one job or *All jobs* next to the title, and filter by stage (CV rejected, invited,
+interviewing, to decide, accepted, on hold, rejected), each with its count; the list downloads as
+CSV. CVs are added and the pass mark changed with one job selected. A candidate's file opens over
+whichever page you are on (Candidates, Decisions, Inbox, Insights) and the browser's Back button
+closes it. API: `GET /candidates`, `GET /candidates/{id}`.
 
 - A file already uploaded for the same job (same content) is skipped instead of being scored twice.
 - Scanned/image-only or corrupted files are rejected with a clear message.
@@ -331,10 +333,10 @@ and `DELETE /candidates/{id}/decision` to reopen it.
 
 ### Decisions
 
-One page for every job: who was accepted, put on hold or rejected, with the AI's suggestion next to
-each decision, the reason, the final score and the date. The counts at the top filter the list, a
-job filter narrows it, candidates still waiting for a decision are listed too, and the list
-downloads as CSV. Clicking a row opens the candidate's file. API: `GET /decisions`.
+Who was accepted, put on hold or rejected, for one job or all jobs, with the AI's suggestion next
+to each decision, the reason, the final score and the date. Filter by *To decide*, *Accepted*,
+*On hold* or *Rejected*; the list downloads as CSV. The menu shows how many candidates are
+waiting for your decision. API: `GET /decisions`.
 
 ### Inbox
 
@@ -343,9 +345,9 @@ interviewing now, done). Open the link to take the interview as the candidate.
 
 ### Insights
 
-Hiring funnel, spread of CV scores against the pass mark, the final ranking with CSV export,
-a fairness check (average score by estimated name origin and by education level), the CV filter's
-precision/recall/F1 on a small labelled set, and the interview agent's decision graph.
+Per job: hiring funnel, spread of CV scores against the pass mark, how often your decisions agreed
+with the AI, a fairness check (average score by estimated name origin and by education level), and
+the CV filter's precision/recall/F1 on a small labelled set.
 
 The typed-chat interview API (`/candidates/{id}/interview/start`, `/answer`, `/report`) is still
 available for scripts and tests; candidates use the voice interview.

@@ -138,3 +138,6 @@ def test_all_candidates_across_jobs(client):
     everyone = {c["candidate_id"]: c for c in client.get("/candidates").json()}
     assert {first, second} <= set(everyone)
     assert everyone[first]["job_id"] != everyone[second]["job_id"] and everyone[first]["job_title"] == "Decision test"
+    one = client.get(f"/candidates/{first}").json()
+    assert one["candidate_id"] == first and one["recommendation"] == "advance"
+    assert client.get("/candidates/999999").status_code == 404

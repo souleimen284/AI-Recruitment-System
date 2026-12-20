@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { Button, Chip, cx, Empty, ErrorNote, PageHeader } from "../components/ui";
 import { api, type MailItem } from "../lib/api";
-import { useActiveJob } from "../lib/activeJob";
+import { useCandidateFile } from "../lib/candidateFile";
 import { score, when, type Stage } from "../lib/format";
 
 const STATUS: Record<MailItem["status"], { label: string; tone: Stage["tone"] }> = {
@@ -15,32 +14,21 @@ const STATUS: Record<MailItem["status"], { label: string; tone: Stage["tone"] }>
 };
 
 export default function InboxPage() {
-  const { jobId, setJobId } = useActiveJob();
-  const [onlyThisJob, setOnlyThisJob] = useState(true);
-  const scope = onlyThisJob && jobId ? jobId : undefined;
   const mail = useQuery({
-    queryKey: ["mailbox", scope],
-    queryFn: () => api.mailbox(scope),
+    queryKey: ["mailbox", "all"],
+    queryFn: () => api.mailbox(),
     refetchInterval: (q) => ((q.state.data ?? []).some((m) => m.status === "in_progress") ? 4000 : 15000),
   });
   const [selected, setSelected] = useState<number | null>(null);
   const items = mail.data ?? [];
   const current = items.find((m) => m.invitation_id === selected) ?? items[0];
-  const navigate = useNavigate();
+  const file = useCandidateFile();
 
   return (
     <>
       <PageHeader
         title="Inbox"
         context="Invitations sent to candidates who reached the pass mark. In this demo nothing is emailed: open the link here to take the interview as the candidate."
-        actions={
-          jobId && (
-            <label className="flex items-center gap-2 text-[14px] text-ink-soft cursor-pointer">
-              <input type="checkbox" checked={onlyThisJob} onChange={(e) => setOnlyThisJob(e.target.checked)} className="accent-[var(--color-door)] size-4" />
-              Only the selected job
-            </label>
-          )
-        }
       />
       <ErrorNote error={mail.error} />
       {mail.isLoading ? (
@@ -76,7 +64,7 @@ export default function InboxPage() {
           {current && (
             <Letter
               mail={current}
-              onOpenCandidate={() => { setJobId(current.job_id); navigate(`/candidates?c=${current.candidate_id}`); }}
+              onOpenCandidate={() => file.open(current.candidate_id)}
             />
           )}
         </div>

@@ -1,18 +1,21 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Download } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Button, Chip, Empty, ErrorNote, PageHeader, Section } from "../components/ui";
+import { Button, Empty, ErrorNote, PageHeader, Section } from "../components/ui";
 import { api, type Candidate, type GroupStats } from "../lib/api";
 import { useActiveJob } from "../lib/activeJob";
-import { DECISION_WORD, score, stageOf } from "../lib/format";
-import { rankCandidates } from "./CandidatesPage";
+import { DECISION_WORD, score } from "../lib/format";
+import { rankCandidates } from "../lib/ranking";
+import JobSelect from "../components/JobSelect";
+import { useCandidateFile } from "../lib/candidateFile";
 
 export default function InsightsPage() {
-  const { jobId } = useActiveJob();
+  const { jobId: remembered, setJobId } = useActiveJob();
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: api.jobs });
-  const job = jobs.data?.find((j) => j.job_id === jobId);
+  // Insights are per job: use the remembered job, or the first one when "All jobs" was chosen.
+  const job = jobs.data?.find((j) => j.job_id === remembered) ?? jobs.data?.[0];
+  const jobId = job?.job_id ?? null;
   const candidates = useQuery({ queryKey: ["candidates", jobId], queryFn: () => api.candidates(jobId!), enabled: !!jobId });
   const ranked = useMemo(() => rankCandidates(candidates.data ?? []), [candidates.data]);
 
@@ -20,7 +23,7 @@ export default function InsightsPage() {
     return (
       <>
         <PageHeader title="Insights" />
-        <Empty title="Choose a job first" action={<Link to="/jobs" className="text-door font-medium">Go to jobs</Link>}>Insights are calculated per job.</Empty>
+        {jobs.isLoading ? <p className="text-ink-soft">Loading…</p> : <Empty title="No jobs yet" action={<Link to="/jobs" className="text-door font-medium">Create a job</Link>}>Insights are calculated per job.</Empty>}
       </>
     );
   }
@@ -44,7 +47,8 @@ export default function InsightsPage() {
     <>
       <PageHeader
         title="Insights"
-        context={`${job.title}. Average CV match ${score(avg(ranked, (c) => c.weighted_score))}, average interview ${score(avg(interviewed, (c) => c.interview_score))}.`}
+        control={<JobSelect value={job.job_id} onChange={(id) => id && setJobId(id)} />}
+        context={`Average CV match ${score(avg(ranked, (c) => c.weighted_score))}, average interview ${score(avg(interviewed, (c) => c.interview_score))}.`}
       />
 
       {!ranked.length ? (
@@ -67,10 +71,6 @@ export default function InsightsPage() {
             <Distribution candidates={ranked} passMark={job.pass_threshold} />
           </Section>
 
-          <Section title="Final ranking" aside={<Button variant="quiet" icon={<Download size={15} />} onClick={() => downloadCsv(job.title, ranked)}>Download CSV</Button>}>
-            <RankingTable candidates={ranked} />
-          </Section>
-
           <Agreement candidates={ranked} />
 
           <BiasAudit jobId={jobId} />
@@ -78,7 +78,6 @@ export default function InsightsPage() {
       )}
 
       <FilterQuality />
-      <InterviewFlow />
     </>
   );
 }
@@ -104,62 +103,9 @@ function Distribution({ candidates, passMark }: { candidates: Candidate[]; passM
   );
 }
 
-function RankingTable({ candidates }: { candidates: Candidate[] }) {
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-[14px] border-t border-rule-strong">
-        <thead>
-          <tr className="text-left text-[12.5px] text-ink-faint">
-            <th className="font-normal py-2 pr-3">Rank</th>
-            <th className="font-normal py-2 pr-3">Candidate</th>
-            <th className="font-normal py-2 pr-3 text-right">CV match</th>
-            <th className="font-normal py-2 pr-3 text-right">AI</th>
-            <th className="font-normal py-2 pr-3 text-right">Similarity</th>
-            <th className="font-normal py-2 pr-3 text-right">Interview</th>
-            <th className="font-normal py-2 pr-3 text-right">Final</th>
-            <th className="font-normal py-2">Stage</th>
-          </tr>
-        </thead>
-        <tbody>
-          {candidates.map((c, i) => {
-            const stage = stageOf(c);
-            return (
-              <tr key={c.candidate_id} className="border-t border-rule">
-                <td className="py-2 pr-3 tnum text-ink-faint">{i + 1}</td>
-                <td className="py-2 pr-3 font-medium whitespace-nowrap">
-                  <Link to={`/candidates?c=${c.candidate_id}`} className="hover:text-door">{c.name || c.filename}</Link>
-                </td>
-                <td className="py-2 pr-3 tnum text-right">{score(c.weighted_score)}</td>
-                <td className="py-2 pr-3 tnum text-right text-ink-soft">{score(c.llm_score)}</td>
-                <td className="py-2 pr-3 tnum text-right text-ink-soft">{score(c.similarity_score)}</td>
-                <td className="py-2 pr-3 tnum text-right">{score(c.interview_score)}</td>
-                <td className="py-2 pr-3 tnum text-right font-bold">{score(c.final_ranking_score)}</td>
-                <td className="py-2"><Chip tone={stage.tone}>{stage.label}</Chip></td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function downloadCsv(title: string, candidates: Candidate[]) {
-  const header = ["rank", "name", "file", "cv_match", "ai_score", "similarity", "interview", "final", "ai_suggestion", "recruiter_decision", "decision_reason", "passed_filter"];
-  const quote = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows = candidates.map((c, i) =>
-    [i + 1, c.name, c.filename, c.weighted_score, c.llm_score, c.similarity_score, c.interview_score, c.final_ranking_score, c.recommendation, c.human_decision, c.human_reason, c.passed_filter].map(quote).join(","),
-  );
-  const blob = new Blob(["\ufeff" + [header.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `${title.replace(/[^\w\- ]+/g, "").trim() || "ranking"} ranking.csv`;
-  link.click();
-  URL.revokeObjectURL(link.href);
-}
-
 /** How often the recruiter agreed with the AI's suggestion, and why they did not. */
 function Agreement({ candidates }: { candidates: Candidate[] }) {
+  const file = useCandidateFile();
   const decided = candidates.filter((c) => c.human_decision && c.recommendation);
   const waiting = candidates.filter((c) => c.awaiting_decision).length;
   const overrides = decided.filter((c) => c.ai_overridden);
@@ -180,7 +126,7 @@ function Agreement({ candidates }: { candidates: Candidate[] }) {
               {overrides.map((c) => (
                 <li key={c.candidate_id} className="py-2.5 border-b border-rule text-[14px]">
                   <div className="flex flex-wrap items-baseline gap-x-2">
-                    <Link to={`/candidates?c=${c.candidate_id}`} className="font-medium hover:text-door">{c.name || c.filename}</Link>
+                    <button onClick={() => file.open(c.candidate_id)} className="font-medium hover:text-door cursor-pointer">{c.name || c.filename}</button>
                     <span className="text-ink-faint">AI: {DECISION_WORD[c.recommendation as keyof typeof DECISION_WORD] ?? c.recommendation}, you: {DECISION_WORD[c.human_decision!]}</span>
                   </div>
                   {c.human_reason && <p className="text-ink-soft mt-0.5" dir="auto">{c.human_reason}</p>}
@@ -269,36 +215,6 @@ function FilterQuality() {
           </div>
         )}
       </div>
-    </Section>
-  );
-}
-
-const NODE_NAMES: Record<string, string> = {
-  __start__: "Start",
-  __end__: "End",
-};
-
-function InterviewFlow() {
-  const graph = useQuery({ queryKey: ["graph"], queryFn: () => fetch("/interview/graph").then((r) => r.json() as Promise<{ nodes: string[]; edges: { source: string; target: string; conditional: boolean }[] }>), staleTime: Infinity });
-  if (!graph.data) return null;
-  const nodes = graph.data.nodes;
-  const label = (n: string) => NODE_NAMES[n] ?? n.replace(/_/g, " ");
-  const order = (n: string) => (n === "__start__" ? -1 : n === "__end__" ? 999 : nodes.indexOf(n));
-  const edges = [...graph.data.edges].sort((a, b) => order(a.source) - order(b.source) || order(a.target) - order(b.target));
-  return (
-    <Section title="How the AI interviewer decides" aside={<span className="text-[13px] text-ink-faint">LangGraph agent, {nodes.length - 2} steps</span>}>
-      <p className="text-[14px] text-ink-soft max-w-[72ch] mb-3">
-        After every answer the agent scores it, then chooses to ask a follow-up, move to the next planned question, or end early when the answers are clearly too weak. Dashed links are decisions.
-      </p>
-      <ul className="grid sm:grid-cols-2 gap-x-8 border-t border-rule text-[14px]">
-        {edges.map((e, i) => (
-          <li key={i} className="flex items-center gap-2 py-1.5 border-b border-rule">
-            <span className="font-medium capitalize">{label(e.source)}</span>
-            <span className={e.conditional ? "flex-1 border-t border-dashed border-door" : "flex-1 border-t border-ink-faint"} aria-label={e.conditional ? "may go to" : "then"} />
-            <span className="capitalize">{label(e.target)}</span>
-          </li>
-        ))}
-      </ul>
     </Section>
   );
 }

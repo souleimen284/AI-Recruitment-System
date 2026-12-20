@@ -295,6 +295,15 @@ def list_candidates(job_id: int, db: Session = Depends(get_db)) -> list[Candidat
     return [_candidate_detail(db, candidate) for candidate in candidates]
 
 
+@app.get("/candidates/{candidate_id}", response_model=CandidateDetail)
+def get_candidate(candidate_id: int, db: Session = Depends(get_db)) -> CandidateDetail:
+    """One candidate's file, so it can be opened from any page."""
+    candidate = db.get(Candidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    return _candidate_detail(db, candidate)
+
+
 @app.get("/candidates", response_model=list[CandidateDetail])
 def list_all_candidates(db: Session = Depends(get_db)) -> list[CandidateDetail]:
     """Candidates of every job, for the "All jobs" view of the Candidates page."""

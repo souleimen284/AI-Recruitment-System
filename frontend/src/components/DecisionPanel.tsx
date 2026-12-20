@@ -23,8 +23,7 @@ export default function DecisionPanel({ candidate: c }: { candidate: Candidate }
   useEffect(() => { setChoice(suggestion); setReason(""); setChanging(false); setShowReasonHint(false); }, [c.candidate_id, suggestion]);
 
   const refresh = () => {
-    queryClient.invalidateQueries({ queryKey: ["candidates"] });
-    queryClient.invalidateQueries({ queryKey: ["decisions"] });
+    for (const key of ["candidates", "candidate", "decisions"]) queryClient.invalidateQueries({ queryKey: [key] });
   };
   const decide = useMutation({ mutationFn: (d: { decision: Decision3; reason: string }) => api.decide(c.candidate_id, d.decision, d.reason), onSuccess: refresh });
   const reopen = useMutation({ mutationFn: () => api.reopenDecision(c.candidate_id), onSuccess: refresh });
