@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, Check, UserRound } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Candidate, type Decision3 } from "../lib/api";
 import { DECISION_STAGE, SUGGESTION_LABEL, score, when } from "../lib/format";
 import { Button, Chip, cx, ErrorNote } from "./ui";
@@ -18,7 +18,9 @@ export default function DecisionPanel({ candidate: c }: { candidate: Candidate }
   const [choice, setChoice] = useState<Decision3>(suggestion);
   const [reason, setReason] = useState("");
   const [changing, setChanging] = useState(false);
-  useEffect(() => { setChoice(suggestion); setReason(""); setChanging(false); }, [c.candidate_id, suggestion]);
+  const [showReasonHint, setShowReasonHint] = useState(false);
+  const reasonBox = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { setChoice(suggestion); setReason(""); setChanging(false); setShowReasonHint(false); }, [c.candidate_id, suggestion]);
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["candidates"] });
   const decide = useMutation({ mutationFn: (d: { decision: Decision3; reason: string }) => api.decide(c.candidate_id, d.decision, d.reason), onSuccess: refresh });
@@ -76,7 +78,11 @@ export default function DecisionPanel({ candidate: c }: { candidate: Candidate }
       ) : (
         <form
           className="mt-4 grid gap-3"
-          onSubmit={(e) => { e.preventDefault(); if (!reasonMissing) decide.mutate({ decision: choice, reason }); }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reasonMissing) { setShowReasonHint(true); reasonBox.current?.focus(); return; }
+            decide.mutate({ decision: choice, reason });
+          }}
         >
           <fieldset className="grid sm:grid-cols-3 gap-2">
             <legend className="text-[14px] font-medium mb-1.5">Your decision</legend>
@@ -97,16 +103,27 @@ export default function DecisionPanel({ candidate: c }: { candidate: Candidate }
           <label className="grid gap-1.5">
             <span className="text-[14px] font-medium">Reason{overriding ? "" : " (optional)"}</span>
             <textarea
+              ref={reasonBox}
+              aria-invalid={showReasonHint && reasonMissing}
               rows={3}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder={overriding ? "Why you are deciding differently from the AI, e.g. strong project experience the interview missed." : "Anything worth noting."}
-              className="rounded-md border border-rule-strong bg-paper px-3 py-2 text-[14.5px] outline-none focus:border-door"
+              className={cx(
+                "rounded-md border bg-paper px-3 py-2 text-[14.5px] outline-none focus:border-door",
+                showReasonHint && reasonMissing ? "border-brick" : "border-rule-strong",
+              )}
             />
-            {overriding && <span className="text-[12.5px] text-ink-faint">Required when you change the AI's suggestion, so the decision can be explained later.</span>}
+            {overriding && (
+              <span className={cx("text-[12.5px]", showReasonHint && reasonMissing ? "text-brick font-medium" : "text-ink-faint")} role={showReasonHint && reasonMissing ? "alert" : undefined}>
+                {showReasonHint && reasonMissing
+                  ? "Write a reason before saving (at least 5 characters): you are changing the AI's suggestion."
+                  : "Required when you change the AI's suggestion, so the decision can be explained later."}
+              </span>
+            )}
           </label>
           <div className="flex gap-2">
-            <Button variant="primary" type="submit" disabled={reasonMissing || decide.isPending}>Save decision</Button>
+            <Button variant="primary" type="submit" disabled={decide.isPending}>{decide.isPending ? "Saving…" : "Save decision"}</Button>
             <Button variant="quiet" type="button" onClick={() => { setChanging(false); setChoice(suggestion); setReason(""); }}>Cancel</Button>
           </div>
         </form>
