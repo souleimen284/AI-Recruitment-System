@@ -29,6 +29,8 @@ export type InterviewReport = {
   strengths?: string[];
   concerns?: string[];
   ended_early?: boolean;
+  /** Stopped because the candidate left the interview page too many times. */
+  cheating_suspected?: boolean;
   end_reason?: string;
   end_reason_label?: string;
   questions_planned?: number;
@@ -86,6 +88,7 @@ export type MailItem = {
   interview_score: number | null;
   recommendation: string | null;
   integrity_flags: number;
+  cheating_suspected: boolean;
 };
 
 export type Proctoring = {
@@ -95,6 +98,9 @@ export type Proctoring = {
   flags: string[];
   events: { event: string; label: string; detail: string; at: string | null }[];
   recordings: { part: number; bytes: number; url: string }[];
+  page_leaves: number;
+  max_page_leaves: number;
+  cheating_suspected: boolean;
   note: string;
 };
 

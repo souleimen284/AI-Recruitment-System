@@ -19,7 +19,9 @@ WebSocket protocol (JSON text frames, plus binary frames for audio):
                     {"type": "question", "text", "kind", "language", "progress", "audio_url"}
                     {"type": "say", "text", "kind", "language", "audio_url"}   (nudge after silence)
                     {"type": "transcript", "text"}
-                    {"type": "complete", "text", "language", "audio_url"}
+                    {"type": "complete", "text", "language", "audio_url", "kind"?}  kind "terminated"
+                                         when the interview was stopped for leaving the page
+                    {"type": "warning", "count", "max", "text"}  the candidate left the page
                     {"type": "error", "message"}
   client -> server  {"type": "start", "consent": true}   once, before the first question
                     <binary audio>                       one spoken turn (WAV / WebM / Ogg / MP4)
@@ -49,6 +51,7 @@ from src.chatbot.interview_bot import InterviewBot
 from src.chatbot.prompts import ACKNOWLEDGEMENTS, MESSAGES
 from src.config import (
     MAX_AUDIO_MB,
+    MAX_PAGE_LEAVES,
     MAX_RECORDING_MB,
     NO_ANSWER_AFTER_SECONDS,
     NUDGE_AFTER_SECONDS,
@@ -74,6 +77,24 @@ PROCTOR_EVENTS = {
     "multiple_faces": "More than one face on camera",
     "camera_off": "Camera stopped",
     "face_check_unavailable": "Face check could not run in this browser",
+    "tab_visible": "Came back to the interview",
+    "leave_warning": "Warned for leaving the interview page",
+    "terminated_for_leaving": "Interview ended: left the page too many times",
+}
+# Leaving the page (another tab, window or app). A tab switch fires both events, so events
+# closer together than LEAVE_GROUP_SECONDS count as one leave.
+LEAVE_EVENTS = {"tab_hidden", "window_blur"}
+LEAVE_GROUP_SECONDS = 3.0
+EVENT_BURST_SECONDS = 2.0  # repeats of one event closer than this are stored once
+TERMINATED_MESSAGES = {
+    "en": "The interview has ended because you left the interview page {n} times. The recruiting team will review the recording.",
+    "fr": "L'entretien est terminé car vous avez quitté la page de l'entretien {n} fois. L'équipe de recrutement examinera l'enregistrement.",
+    "ar": "انتهت المقابلة لأنك غادرت صفحة المقابلة {n} مرات. سيراجع فريق التوظيف التسجيل.",
+}
+WARNING_MESSAGES = {
+    "en": "You left the interview page. Please stay on this page until the interview ends. If you leave {max} times, the interview stops and is reported as possible cheating.",
+    "fr": "Vous avez quitté la page de l'entretien. Restez sur cette page jusqu'à la fin. Si vous la quittez {max} fois, l'entretien s'arrête et est signalé comme une possible fraude.",
+    "ar": "لقد غادرت صفحة المقابلة. يرجى البقاء في هذه الصفحة حتى نهاية المقابلة. إذا غادرتها {max} مرات، تتوقف المقابلة ويتم الإبلاغ عنها كغش محتمل.",
 }
 # One live connection per invitation, so two tabs cannot answer the same interview.
 _active_tokens: set[str] = set()
@@ -179,12 +200,18 @@ def mailbox(job_id: int | None = Query(default=None), db: Session = Depends(get_
     query = db.query(Invitation).join(Candidate)
     if job_id is not None:
         query = query.filter(Candidate.job_id == job_id)
-    benign = {"face_check_unavailable", "tab_visible"}
+    benign = {"face_check_unavailable", "tab_visible", "leave_warning", "terminated_for_leaving"}
     flags: dict[int, int] = {}
+    cheating: set[int] = set()
     for event in db.query(ProctorEvent).all():
+        if event.event == "terminated_for_leaving":
+            cheating.add(event.invitation_id)
         if event.event not in benign:
             flags[event.invitation_id] = flags.get(event.invitation_id, 0) + 1
-    return [invitation_view(inv, flags.get(inv.id, 0)) for inv in query.order_by(Invitation.id.desc()).all()]
+    return [
+        {**invitation_view(inv, flags.get(inv.id, 0)), "cheating_suspected": inv.id in cheating}
+        for inv in query.order_by(Invitation.id.desc()).all()
+    ]
 
 
 @router.get("/invitations/{token}")
@@ -301,8 +328,10 @@ def proctoring_summary(db: Session, invitation: Invitation) -> dict[str, Any]:
     flags = [
         f"{PROCTOR_EVENTS.get(name, name)}: {count} time(s)"
         for name, count in counts.items()
-        if name not in {"face_check_unavailable", "tab_visible"}
+        if name not in {"face_check_unavailable", "tab_visible", "leave_warning", "terminated_for_leaving"}
     ]
+    if counts.get("terminated_for_leaving"):
+        flags.insert(0, f"Suspected cheating: left the interview page {MAX_PAGE_LEAVES} times, so the interview was stopped")
     return {
         "consent_at": invitation.consent_at.isoformat() if invitation.consent_at else None,
         "counts": counts,
@@ -313,7 +342,11 @@ def proctoring_summary(db: Session, invitation: Invitation) -> dict[str, Any]:
             for e in events
         ],
         "recordings": recording_parts(invitation),
-        "note": "Integrity signals are hints for human review, not proof of cheating.",
+        "page_leaves": counts.get("leave_warning", 0) + counts.get("terminated_for_leaving", 0),
+        "max_page_leaves": MAX_PAGE_LEAVES,
+        "cheating_suspected": counts.get("terminated_for_leaving", 0) > 0,
+        "note": "Integrity signals are hints for human review. An interview ended for leaving the page "
+        "is reported as suspected cheating; watch the recording before deciding.",
     }
 
 
@@ -460,6 +493,7 @@ async def _run_interview(websocket: WebSocket, token: str) -> None:
                     "no_answer_after_s": NO_ANSWER_AFTER_SECONDS,
                     "server_voice": tts.server_tts_enabled(),
                     "acknowledgements": 4,
+                    "max_page_leaves": MAX_PAGE_LEAVES,
                 },
             }
         )
@@ -495,7 +529,8 @@ async def _run_interview(websocket: WebSocket, token: str) -> None:
                 return
             control = _json_payload(message)
             if control.get("type") == "proctor":
-                _log_proctor_event(db, invitation, control)
+                if _log_proctor_event(db, invitation, control) and await _handle_page_leave(websocket, db, invitation, session, bot, candidate):
+                    return  # the interview was stopped
                 continue
             if control.get("type") == "silence":
                 if int(control.get("stage") or 1) < 2:
@@ -564,17 +599,113 @@ def _json_payload(message: dict[str, Any]) -> dict[str, Any]:
 _last_event: dict[tuple[int, str], float] = {}
 
 
-def _log_proctor_event(db: Session, invitation: Invitation, payload: dict[str, Any]) -> None:
+def _log_proctor_event(db: Session, invitation: Invitation, payload: dict[str, Any]) -> bool:
+    """Store an integrity event sent by the page. Returns True when it is a new page leave."""
     event = str(payload.get("event") or "")[:40]
-    if event not in PROCTOR_EVENTS and event != "tab_visible":
-        return
+    if event not in PROCTOR_EVENTS:
+        return False
+    if event in {"leave_warning", "terminated_for_leaving"}:
+        return False  # only the server records these
     key = (invitation.id, event)
     now = datetime.now().timestamp()
-    if now - _last_event.get(key, 0) < 2:  # ignore bursts of the same event
-        return
+    if now - _last_event.get(key, 0) < EVENT_BURST_SECONDS:  # ignore bursts of the same event
+        return False
     _last_event[key] = now
     db.add(ProctorEvent(invitation_id=invitation.id, event=event, detail=str(payload.get("detail") or "")[:300]))
     db.commit()
+    if event not in LEAVE_EVENTS:
+        return False
+    leave_key = (invitation.id, "page_leave")
+    new_leave = now - _last_event.get(leave_key, 0) >= LEAVE_GROUP_SECONDS
+    _last_event[leave_key] = now
+    return new_leave
+
+
+async def _handle_page_leave(
+    websocket: WebSocket, db: Session, invitation: Invitation, session: InterviewSession, bot: InterviewBot, candidate: Candidate
+) -> bool:
+    """Warn the candidate for leaving the page; stop the interview at MAX_PAGE_LEAVES. True if stopped."""
+    leaves = 1 + (
+        db.query(ProctorEvent)
+        .filter(ProctorEvent.invitation_id == invitation.id, ProctorEvent.event == "leave_warning")
+        .count()
+    )  # counted from the database, so reloading the page does not reset it
+    language = bot.language if bot.language in TERMINATED_MESSAGES else "en"
+    if leaves < MAX_PAGE_LEAVES:
+        db.add(ProctorEvent(invitation_id=invitation.id, event="leave_warning", detail=f"{leaves} of {MAX_PAGE_LEAVES}"))
+        db.commit()
+        await websocket.send_json(
+            {
+                "type": "warning",
+                "count": leaves,
+                "max": MAX_PAGE_LEAVES,
+                "text": WARNING_MESSAGES[language].format(max=MAX_PAGE_LEAVES),
+            }
+        )
+        return False
+
+    db.add(ProctorEvent(invitation_id=invitation.id, event="terminated_for_leaving", detail=f"{leaves} of {MAX_PAGE_LEAVES}"))
+    db.flush()
+    report = _cheating_report(bot, leaves)
+    report["integrity"] = proctoring_summary(db, invitation)
+    session.is_complete = True
+    session.final_report_json = _json_dumps(report)
+    _apply_interview_result(candidate, report)
+    invitation.status = "completed"
+    invitation.completed_at = _utcnow()
+    db.commit()
+    text = TERMINATED_MESSAGES[language].format(n=leaves)
+    index = bot.say(text, kind="closing")
+    session.state_json = _json_dumps(bot.to_dict())
+    db.commit()
+    await websocket.send_json(
+        {
+            "type": "complete",
+            "kind": "terminated",
+            "text": text,
+            "language": SPEECH_LANG.get(bot.language, "en-US"),
+            "audio_url": f"/interview/{invitation.token}/speech/{index}" if tts.server_tts_enabled() else None,
+        }
+    )
+    await websocket.close()
+    return True
+
+
+def _cheating_report(bot: InterviewBot, leaves: int) -> dict[str, Any]:
+    """Final report for an interview stopped because the candidate kept leaving the page."""
+    state = bot.state or {}
+    turns = state.get("turns", [])
+    return {
+        "interview_score": 0,
+        "final_chat_score": 0,
+        "recommendation": "reject",
+        "cheating_suspected": True,
+        "overall_impression": (
+            f"The interview was stopped because the candidate left the interview page {leaves} times "
+            "despite warnings. Treated as suspected cheating: review the recording before a final decision."
+        ),
+        "strengths": [],
+        "concerns": [f"Left the interview page {leaves} times (another tab or window)"],
+        "ended_early": True,
+        "end_reason": "integrity_violation",
+        "end_reason_label": "Suspected cheating: left the interview page too many times",
+        "questions_planned": len(state.get("planned_questions", [])),
+        "questions_covered": len({t.get("index") for t in turns if t.get("index") is not None}),
+        "language": state.get("language"),
+        "per_question_scores": [
+            {
+                "question": t.get("question"),
+                "type": t.get("question_type"),
+                "competency": t.get("competency"),
+                "answer": t.get("answer"),
+                "score": t.get("score") or 0,
+                "intent": t.get("intent"),
+                "rationale": t.get("rationale", ""),
+            }
+            for t in turns
+        ],
+        "decisions": state.get("decisions", []),
+    }
 
 
 async def _read_answer(websocket: WebSocket, message: dict[str, Any], bot: InterviewBot) -> str | None:

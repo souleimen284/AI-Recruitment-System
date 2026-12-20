@@ -24,10 +24,12 @@ export type ServerMessage = {
   job?: string;
   candidate?: string;
   consent_required?: boolean;
+  count?: number;
+  max?: number;
   settings?: Partial<Settings>;
 };
 
-type Settings = { turn_end_ms: number; nudge_after_s: number; no_answer_after_s: number; server_voice: boolean; acknowledgements: number };
+type Settings = { turn_end_ms: number; nudge_after_s: number; no_answer_after_s: number; server_voice: boolean; acknowledgements: number; max_page_leaves: number };
 
 export type Snapshot = {
   state: CallState;
@@ -49,6 +51,12 @@ export type Snapshot = {
   canRepeat: boolean;
   canFinishAnswer: boolean;
   manualRecording: boolean;
+  /** Times the candidate may leave the page before the interview stops. */
+  maxLeaves: number;
+  /** Shown after the candidate left the page; cleared when they confirm. */
+  warning: { count: number; max: number; text: string } | null;
+  /** The interview was stopped because the candidate left the page too often. */
+  terminated: boolean;
 };
 
 type VadInstance = { start: () => void; pause: () => void };
@@ -62,6 +70,7 @@ export class InterviewController {
     state: "connecting", job: "", candidate: "", consentNeeded: true, caption: "", captionKind: "", captionLanguage: "",
     heard: "", question: 0, planned: 0, error: "", notice: "", recording: false, handsFree: true,
     fullscreenLost: false, saving: false, canRepeat: false, canFinishAnswer: false, manualRecording: false,
+    maxLeaves: 3, warning: null, terminated: false,
   };
   media: MediaStream | null = null;
   /** Live loudness 0..1 of the interviewer's voice and of the candidate's microphone. */
@@ -69,7 +78,7 @@ export class InterviewController {
   userLevel = 0;
 
   private listeners = new Set<() => void>();
-  private settings: Settings = { turn_end_ms: 1800, nudge_after_s: 15, no_answer_after_s: 45, server_voice: false, acknowledgements: 4 };
+  private settings: Settings = { turn_end_ms: 1800, nudge_after_s: 15, no_answer_after_s: 45, server_voice: false, acknowledgements: 4, max_page_leaves: 3 };
   private ws: WebSocket | null = null;
   private audioCtx: AudioContext | null = null;
   private recDest: MediaStreamAudioDestinationNode | null = null;
@@ -151,7 +160,7 @@ export class InterviewController {
   private handle(msg: ServerMessage) {
     if (msg.type === "welcome") {
       this.settings = { ...this.settings, ...(msg.settings ?? {}) };
-      this.set({ job: msg.job ?? "", candidate: msg.candidate ?? "", consentNeeded: !!msg.consent_required });
+      this.set({ job: msg.job ?? "", candidate: msg.candidate ?? "", consentNeeded: !!msg.consent_required, maxLeaves: this.settings.max_page_leaves });
       if (!this.started) this.setState("consent");
     } else if (msg.type === "status") {
       if (msg.stage === "preparing") { if (this.started) this.setState("preparing"); }
@@ -159,6 +168,8 @@ export class InterviewController {
     } else if (msg.type === "question" || msg.type === "say" || msg.type === "complete") {
       if (!this.started) { this.pending = msg; return; }
       this.present(msg);
+    } else if (msg.type === "warning") {
+      this.set({ warning: { count: msg.count ?? 1, max: msg.max ?? this.settings.max_page_leaves, text: msg.text ?? "" } });
     } else if (msg.type === "transcript") {
       this.set({ heard: msg.text ?? "" });
     } else if (msg.type === "error") {
@@ -182,8 +193,18 @@ export class InterviewController {
       patch.planned = msg.progress.questions_planned;
       patch.question = Math.min(msg.progress.question_number, msg.progress.questions_planned);
     }
-    if (msg.type === "complete") { this.finished = true; patch.question = this.snap.planned; }
+    if (msg.type === "complete") {
+      this.finished = true;
+      if (msg.kind === "terminated") { patch.terminated = true; patch.warning = null; }
+      else patch.question = this.snap.planned;
+    }
     this.set(patch);
+    if (msg.kind === "terminated") {
+      // Stopped for leaving the page: end the call at once; the reason is read out meanwhile.
+      this.speak(msg, () => {});
+      this.finish();
+      return;
+    }
     this.setState("ai_speaking");
     this.speak(msg, () => {
       if (msg.type === "complete") return this.finish();
@@ -412,6 +433,12 @@ export class InterviewController {
     } catch (error) {
       this.proctor("face_check_unavailable", String(error).slice(0, 150));
     }
+  }
+
+  /** The candidate read the warning and is back on the page. */
+  dismissWarning() {
+    this.set({ warning: null });
+    this.returnToFullscreen();
   }
 
   returnToFullscreen() { document.documentElement.requestFullscreen?.().catch(() => {}); }
