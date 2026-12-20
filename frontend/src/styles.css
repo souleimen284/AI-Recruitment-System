@@ -1,0 +1,63 @@
+@import "tailwindcss";
+@import "@fontsource/schibsted-grotesk/400.css";
+@import "@fontsource/schibsted-grotesk/500.css";
+@import "@fontsource/schibsted-grotesk/700.css";
+@import "@fontsource/ibm-plex-sans-arabic/400.css";
+@import "@fontsource/ibm-plex-sans-arabic/500.css";
+
+/* Palette: whitewash walls and Sidi Bou Said door blue; bougainvillea marks the candidate's voice. */
+@theme {
+  --font-sans: "Schibsted Grotesk", "IBM Plex Sans Arabic", ui-sans-serif, system-ui, sans-serif;
+  --color-wash: #f4f7f9;
+  --color-paper: #ffffff;
+  --color-ink: #15202b;
+  --color-ink-soft: #536271;
+  --color-ink-faint: #8795a2;
+  --color-rule: #dbe3e8;
+  --color-rule-strong: #c3ced6;
+  --color-door: #1662a8;
+  --color-door-deep: #0e3f6e;
+  --color-door-tint: #e4eef8;
+  --color-bloom: #b8326a;
+  --color-bloom-tint: #f8e6ee;
+  --color-olive: #4e7a3e;
+  --color-olive-tint: #e9f1e4;
+  --color-amber: #a86a12;
+  --color-amber-tint: #fbf0dc;
+  --color-brick: #b4382c;
+  --color-brick-tint: #f9e5e2;
+  /* The interview room: the door blue after dark. */
+  --color-night: #0a1b2c;
+  --color-night-2: #11293f;
+  --color-night-rule: #24415c;
+  --color-moon: #e8eef3;
+  --color-moon-soft: #9fb3c4;
+  --color-bloom-light: #ef8db5;
+}
+
+@layer base {
+  html { color-scheme: light; }
+  body {
+    @apply bg-wash text-ink font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.55;
+    font-feature-settings: "ss01";
+  }
+  h1, h2, h3 { text-wrap: balance; }
+  :focus-visible { outline: 2px solid var(--color-door); outline-offset: 2px; border-radius: 4px; }
+  ::selection { background: var(--color-door-tint); }
+}
+
+@utility tnum { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+
+@utility font-arabic { font-family: "IBM Plex Sans Arabic", "Schibsted Grotesk", sans-serif; }
+
+/* The candidate file slides in from the right, answering the click that opened it. */
+@keyframes drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.drawer-slide { animation: drawer-in 220ms cubic-bezier(.2,.7,.2,1); }
+.drawer-fade { animation: fade-in 180ms ease-out; }

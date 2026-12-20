@@ -5,7 +5,6 @@ import time
 from collections import defaultdict
 from typing import Any, Iterable, Literal, Sequence
 
-import plotly.graph_objects as go
 from openai import APIStatusError, RateLimitError
 
 from src.config import GROQ_MODEL
@@ -275,43 +274,6 @@ def heuristic_candidate_breakdown(candidate: dict[str, Any]) -> dict[str, Any]:
             "Interview score uses the final chatbot score when available.",
         ],
     }
-
-
-def build_radar_chart(
-    breakdown: dict[str, Any],
-    title: str = "Candidate Score Breakdown",
-) -> go.Figure:
-    dimensions = breakdown.get("dimensions", {})
-    labels = [
-        "Technical Skills",
-        "Experience",
-        "Education",
-        "Culture Fit",
-        "Interview Score",
-    ]
-    values = [_clamp_10(dimensions.get(label, 0)) for label in labels]
-    labels_closed = labels + [labels[0]]
-    values_closed = values + [values[0]]
-    figure = go.Figure(
-        data=[
-            go.Scatterpolar(
-                r=values_closed,
-                theta=labels_closed,
-                fill="toself",
-                line_color="#2563eb",
-                fillcolor="rgba(37, 99, 235, 0.24)",
-                name="Score",
-            )
-        ]
-    )
-    figure.update_layout(
-        title=title,
-        polar={"radialaxis": {"visible": True, "range": [0, 10]}},
-        showlegend=False,
-        margin={"l": 40, "r": 40, "t": 60, "b": 40},
-        height=420,
-    )
-    return figure
 
 
 def evaluate_filtering_system(

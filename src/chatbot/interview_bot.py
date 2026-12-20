@@ -95,6 +95,22 @@ class InterviewBot:
             "answers_scored": len(state.get("turns", [])),
         }
 
+    def say(self, text: str, kind: str = "nudge") -> int:
+        """Record something the interviewer said outside the graph (e.g. a nudge after silence).
+
+        Returns the position of the message among the interviewer's messages.
+        """
+        state = self._require_state()
+        state["transcript"] = [*state.get("transcript", []), {"role": "assistant", "content": text, "kind": kind}]
+        return self.assistant_message_count() - 1
+
+    def assistant_message_count(self) -> int:
+        return sum(1 for message in (self.state or {}).get("transcript", []) if message["role"] == "assistant")
+
+    @property
+    def language(self) -> str:
+        return (self.state or {}).get("language") or "en"
+
     @property
     def report(self) -> dict[str, Any] | None:
         return (self.state or {}).get("final_report")

@@ -144,6 +144,20 @@ MESSAGES = {
     },
 }
 
+# Said by the interviewer when the candidate stays silent after a question.
+MESSAGES["nudge"] = {
+    "en": "Take your time. If you'd like, I can repeat or rephrase the question.",
+    "fr": "Prenez votre temps. Si vous voulez, je peux répéter ou reformuler la question.",
+    "ar": "خذ وقتك. إذا أردت، يمكنني إعادة السؤال أو صياغته بطريقة أخرى.",
+}
+
+# Short acknowledgements played right after the candidate finishes, while the agent thinks.
+ACKNOWLEDGEMENTS = {
+    "en": ["Okay.", "Mm-hmm, thank you.", "Alright.", "I see.", "Thank you."],
+    "fr": ["D'accord.", "Très bien, merci.", "Je vois.", "Merci."],
+    "ar": ["حسنًا.", "شكرًا لك.", "فهمت.", "جيد."],
+}
+
 END_REASON_LABELS = {
     "completed": "All planned questions answered",
     "poor_performance": "Stopped early: answers were consistently too weak",
