@@ -130,3 +130,11 @@ def test_decisions_page_lists_every_job(client):
     assert rows[decided]["job_title"] == "Decision test" and rows[decided]["job_id"] != rows[waiting]["job_id"]
     order = [r["candidate_id"] for r in client.get("/decisions").json()]
     assert order.index(waiting) < order.index(decided)  # candidates still waiting come first
+
+
+def test_all_candidates_across_jobs(client):
+    first = _interviewed_candidate(client, "advance")
+    second = _interviewed_candidate(client, "hold")
+    everyone = {c["candidate_id"]: c for c in client.get("/candidates").json()}
+    assert {first, second} <= set(everyone)
+    assert everyone[first]["job_id"] != everyone[second]["job_id"] and everyone[first]["job_title"] == "Decision test"

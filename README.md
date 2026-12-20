@@ -299,6 +299,11 @@ The job you pick stays selected in the left rail.
 Drop PDF/DOCX/TXT CVs (or add the sample CVs). Each CV is parsed, scored and placed in a ranked
 ledger with its CV match against the pass mark, interview score, final score and stage.
 
+Two filters sit above the list: **Job** (one job, or *All jobs* to see every candidate with the
+job they applied for) and **Stage** (rejected at CV screening, invited, interviewing now, waiting for
+your decision, accepted, on hold, rejected after interview), each with its count. CVs are added and
+pass marks changed with one job selected. API: `GET /candidates` lists every job's candidates.
+
 - A file already uploaded for the same job (same content) is skipped instead of being scored twice.
 - Scanned/image-only or corrupted files are rejected with a clear message.
 - Moving the pass mark re-classifies candidates without re-scoring and invites newly passing ones.

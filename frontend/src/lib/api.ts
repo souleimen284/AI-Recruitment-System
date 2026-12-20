@@ -42,6 +42,8 @@ export type InterviewReport = {
 
 export type Candidate = {
   candidate_id: number;
+  job_id: number | null;
+  job_title: string | null;
   name: string | null;
   filename: string;
   similarity_score: number;
@@ -199,6 +201,7 @@ export const api = {
       body: JSON.stringify({ pass_threshold: threshold }),
     }),
   candidates: (jobId: number) => request<Candidate[]>(`/jobs/${jobId}/candidates`),
+  allCandidates: () => request<Candidate[]>("/candidates"),
   uploadCv: (jobId: number, file: File) => {
     const form = new FormData();
     form.append("files", file);

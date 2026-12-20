@@ -49,3 +49,24 @@ export function initials(name: string | null | undefined): string {
 }
 
 export const isArabic = (text: string | null | undefined) => /[\u0600-\u06FF]/.test(text || "");
+
+
+/** Pipeline stages used by the Candidates filter, in hiring order. */
+export const STAGE_FILTERS = [
+  { key: "below", label: "Rejected at CV screening", help: "Below the pass mark" },
+  { key: "invited", label: "Invited", help: "Invitation sent, interview not started" },
+  { key: "interviewing", label: "Interviewing now" },
+  { key: "waiting", label: "Waiting for your decision" },
+  { key: "advance", label: "Accepted" },
+  { key: "hold", label: "On hold" },
+  { key: "reject", label: "Rejected after interview" },
+] as const;
+export type StageKey = (typeof STAGE_FILTERS)[number]["key"];
+
+export function stageKey(c: Candidate): StageKey {
+  if (c.human_decision) return c.human_decision;
+  if (c.awaiting_decision) return "waiting";
+  if (c.invitation_status === "in_progress" || (c.interview_session_id && !c.interview_complete)) return "interviewing";
+  if (c.passed_filter) return "invited";
+  return "below";
+}

@@ -137,6 +137,8 @@ class CandidateUploadResult(BaseModel):
 
 class CandidateDetail(BaseModel):
     candidate_id: int
+    job_id: int | None = None
+    job_title: str | None = None
     name: str | None
     filename: str
     similarity_score: float
@@ -290,6 +292,13 @@ def list_candidates(job_id: int, db: Session = Depends(get_db)) -> list[Candidat
         .order_by(Candidate.weighted_score.desc())
         .all()
     )
+    return [_candidate_detail(db, candidate) for candidate in candidates]
+
+
+@app.get("/candidates", response_model=list[CandidateDetail])
+def list_all_candidates(db: Session = Depends(get_db)) -> list[CandidateDetail]:
+    """Candidates of every job, for the "All jobs" view of the Candidates page."""
+    candidates = db.query(Candidate).order_by(Candidate.weighted_score.desc()).all()
     return [_candidate_detail(db, candidate) for candidate in candidates]
 
 
@@ -622,6 +631,8 @@ def _candidate_detail(db: Session, candidate: Candidate) -> CandidateDetail:
 
     return CandidateDetail(
         candidate_id=candidate.id,
+        job_id=candidate.job_id,
+        job_title=candidate.job.title if candidate.job else None,
         name=candidate.name,
         filename=candidate.filename,
         similarity_score=candidate.similarity_score or 0.0,
