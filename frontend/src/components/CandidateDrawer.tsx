@@ -251,7 +251,13 @@ function ReportSummary({ report }: { report: InterviewReport }) {
   const tone = RECOMMENDATION_TONE[report.recommendation] ?? "amber";
   const verdict = { advance: "Advance to the next round", hold: "Hold for review", reject: "Do not advance" }[report.recommendation] ?? report.recommendation;
   return (
-    <div className="mb-7 rounded-lg bg-paper border border-rule p-5">
+    <div className={cx("mb-7 rounded-lg bg-paper border p-5", report.cheating_suspected ? "border-brick/40" : "border-rule")}>
+      {report.cheating_suspected && (
+        <p className="mb-4 -mt-1 text-[14px] font-medium text-brick">
+          Suspected cheating. The interview was stopped because the candidate kept leaving the interview page after
+          warnings. Watch the recording before making a final decision.
+        </p>
+      )}
       <div className="flex items-start justify-between gap-4">
         <div>
           <Chip tone={tone}>{verdict}</Chip>
@@ -324,10 +330,27 @@ function Integrity({ c }: { c: Candidate }) {
         )}
       </Block>
 
+      <Block title="Leaving the interview page">
+        <div className="flex items-center gap-3">
+          <span className="flex gap-1.5" aria-hidden>
+            {Array.from({ length: data.max_page_leaves }, (_, i) => (
+              <span key={i} className={cx("h-2 w-8 rounded-full", i < data.page_leaves ? "bg-brick" : "bg-rule")} />
+            ))}
+          </span>
+          <span className={cx("text-[14px]", data.cheating_suspected ? "text-brick font-medium" : "text-ink")}>
+            {data.page_leaves === 0
+              ? "Never left the page"
+              : data.cheating_suspected
+                ? `Left ${data.page_leaves} times: interview stopped as suspected cheating`
+                : `Left ${data.page_leaves} of ${data.max_page_leaves} allowed times, warned each time`}
+          </span>
+        </div>
+      </Block>
+
       <Block title="Integrity signals">
         {data.flags.length ? (
           <ul className="grid gap-1.5 mb-3">
-            {data.flags.map((f, i) => <li key={i} className="text-[14px] text-amber font-medium">{f}</li>)}
+            {data.flags.map((f, i) => <li key={i} className={cx("text-[14px] font-medium", f.startsWith("Suspected cheating") ? "text-brick" : "text-amber")}>{f}</li>)}
           </ul>
         ) : (
           <p className="text-[14px] text-olive mb-3">Nothing unusual was detected.</p>

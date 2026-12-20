@@ -197,8 +197,14 @@ depend on the CDN. If voice detection cannot start, the page falls back to an an
 - **Integrity events** are logged: leaving the tab, switching window, leaving full screen,
   camera stopped, no face visible for ~4 s, more than one face (MediaPipe face detection).
 - The recruiter sees the video, the events and a flag summary in the candidate file
-  (*Recording and integrity*), the flag count in the Inbox, and the summary in the interview report. **Flags are hints for a
-  human to review; they never change the score or the recommendation automatically.**
+  (*Recording and integrity*), the flag count in the Inbox, and the summary in the interview report.
+  These flags are hints for a human to review; on their own they do not change the score.
+- **Leaving the interview page.** Each time the candidate switches to another tab or window, a
+  warning blocks the call ("Warning 1 of 3") until they confirm. The count is kept by the server, so
+  reloading the page or reconnecting does not reset it. At the `MAX_PAGE_LEAVES`-th time (default 3)
+  the interview stops: the candidate is told why, and is reported as **suspected cheating**
+  (interview score 0, recommendation *reject*, a red "Suspected cheating" label in Candidates and the
+  Inbox). Leaving full screen alone only shows a banner. Watch the recording before a final decision.
 - If ffmpeg is installed, recordings are remuxed once (no re-encoding) so the player can seek.
 
 - **Microphone and camera access** work on `http://localhost`. To interview someone on another device,

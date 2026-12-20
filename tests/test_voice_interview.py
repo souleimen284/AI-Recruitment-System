@@ -196,13 +196,16 @@ def test_proctoring_events_and_recording(client):
         ws.send_text(json.dumps({"type": "proctor", "event": event, "detail": "test"}))
     ws.send_text(json.dumps({"type": "proctor", "event": "no_face", "detail": "3 s"}))
     ws.send_text(json.dumps({"type": "text", "text": "GOOD"}))  # events are processed in order before this
+    warning = ws.receive_json()  # leaving the tab warns the candidate
+    assert warning["type"] == "warning" and warning["count"] == 1 and warning["max"] == 3
     ws.receive_json(); ws.receive_json()
     ws.__exit__(None, None, None)
     assert client.post(f"/interview/{inv.token}/recording?part=7&seq=0", content=b"\x1a\x45\xdf\xa3" + b"A" * 100).json()["ok"]
     assert client.post(f"/interview/{inv.token}/recording?part=7&seq=1", content=b"B" * 50).json()["bytes"] == 154
     report = client.get(f"/candidates/{cid}/proctoring").json()
-    assert report["counts"] == {"tab_hidden": 1, "multiple_faces": 1, "no_face": 1}  # burst de-duplicated, unknown ignored
+    assert report["counts"] == {"tab_hidden": 1, "leave_warning": 1, "multiple_faces": 1, "no_face": 1}  # burst de-duplicated, unknown ignored
     assert len(report["flags"]) == 3 and report["consent_at"]
+    assert report["page_leaves"] == 1 and not report["cheating_suspected"]
     assert report["recordings"][0]["bytes"] == 154
     video = client.get(report["recordings"][0]["url"])
     assert video.status_code == 200 and video.headers["content-type"] == "video/webm" and len(video.content) == 154
@@ -211,6 +214,47 @@ def test_proctoring_events_and_recording(client):
     folder = voice.RECORDINGS_DIR / f"invitation-{inv.id}"
     (folder / "part-7.seekable.webm").write_bytes(b"copy")  # repaired copies are not listed as parts
     assert [r["part"] for r in client.get(f"/candidates/{cid}/proctoring").json()["recordings"]] == [7]
+
+
+def test_leaving_the_page_warns_then_stops_as_suspected_cheating(client, monkeypatch):
+    monkeypatch.setattr(voice, "LEAVE_GROUP_SECONDS", 0)  # each event below is a separate leave
+    monkeypatch.setattr(voice, "EVENT_BURST_SECONDS", 0)
+    cid = make_candidate(80, True)
+    inv = invite(cid)
+    ws, first = open_interview(client, inv.token)
+    assert first["type"] == "question"
+
+    ws.send_text(json.dumps({"type": "proctor", "event": "tab_hidden"}))
+    assert ws.receive_json() == {"type": "warning", "count": 1, "max": 3, "text": voice.WARNING_MESSAGES["en"].format(max=3)}
+    ws.send_text(json.dumps({"type": "proctor", "event": "fullscreen_exit"}))  # not leaving the page
+    ws.send_text(json.dumps({"type": "proctor", "event": "leave_warning"}))  # the page cannot forge these
+    ws.send_text(json.dumps({"type": "proctor", "event": "window_blur"}))
+    assert ws.receive_json()["count"] == 2
+    ws.__exit__(None, None, None)
+
+    # Reconnecting does not reset the count: the third leave stops the interview.
+    ws, _ = open_interview(client, inv.token)
+    ws.send_text(json.dumps({"type": "proctor", "event": "tab_hidden"}))
+    end = ws.receive_json()
+    assert end["type"] == "complete" and end["kind"] == "terminated" and "3 times" in end["text"]
+    ws.__exit__(None, None, None)
+
+    candidate = next(c for c in client.get(f"/jobs/{_job_of(cid)}/candidates").json() if c["candidate_id"] == cid)
+    report = candidate["interview_report"]
+    assert report["cheating_suspected"] and report["recommendation"] == "reject" and report["end_reason"] == "integrity_violation"
+    assert candidate["interview_score"] == 0 and candidate["recommendation"] == "reject" and candidate["interview_complete"]
+    proctoring = client.get(f"/candidates/{cid}/proctoring").json()
+    assert proctoring["cheating_suspected"] and proctoring["page_leaves"] == 3
+    assert proctoring["flags"][0].startswith("Suspected cheating")
+    mail = next(m for m in client.get("/mailbox").json() if m["candidate_id"] == cid)
+    assert mail["status"] == "completed" and mail["cheating_suspected"]
+    with client.websocket_connect(f"/ws/interview/{inv.token}") as closed:  # the link is closed now
+        assert closed.receive_json()["type"] == "complete"
+
+
+def _job_of(candidate_id: int) -> int:
+    with SessionLocal() as db:
+        return db.get(Candidate, candidate_id).job_id
 
 
 def test_server_voice_and_acknowledgements(client, monkeypatch):

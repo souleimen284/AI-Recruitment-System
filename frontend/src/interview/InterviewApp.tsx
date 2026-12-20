@@ -1,4 +1,4 @@
-import { Mic, MicOff, Repeat2, Video } from "lucide-react";
+import { Mic, MicOff, Repeat2, TriangleAlert, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { cx } from "../components/ui";
 import { isArabic } from "../lib/format";
@@ -57,6 +57,8 @@ export default function InterviewApp() {
         )}
       </main>
 
+      {snap.warning && inCall && <LeaveWarning warning={snap.warning} onContinue={() => controller.dismissWarning()} />}
+
       {/* Self view: present from consent onwards so the camera preview is ready when the call starts. */}
       <figure
         className={cx(
@@ -85,7 +87,7 @@ function TopBar({ snap }: { snap: Snapshot }) {
             <span className="hidden sm:inline text-[13px] text-moon-soft tnum">Question {snap.question} of about {snap.planned}</span>
             <span className="flex gap-1" aria-hidden>
               {Array.from({ length: snap.planned }, (_, i) => (
-                <span key={i} className={cx("h-1.5 w-4 rounded-full", i < snap.question - 1 || snap.state === "finished" ? "bg-moon" : i === snap.question - 1 ? "bg-[#6eb0f0]" : "bg-night-rule")} />
+                <span key={i} className={cx("h-1.5 w-4 rounded-full", i < snap.question - 1 || (snap.state === "finished" && !snap.terminated) ? "bg-moon" : i === snap.question - 1 ? "bg-[#6eb0f0]" : "bg-night-rule")} />
               ))}
             </span>
           </div>
@@ -139,7 +141,7 @@ function Consent({ snap, onStart, controller }: { snap: Snapshot; onStart: () =>
         <ul className="mt-7 grid gap-3.5 text-[15.5px] leading-relaxed max-w-[60ch]">
           <li className="flex gap-3"><Mic size={19} className="shrink-0 mt-0.5 text-[#6eb0f0]" aria-hidden /><span>You will talk with an AI interviewer that asks its questions aloud. Answer naturally; it replies when you pause, so there is nothing to press.</span></li>
           <li className="flex gap-3"><Video size={19} className="shrink-0 mt-0.5 text-[#6eb0f0]" aria-hidden /><span>Your camera and microphone are recorded for the whole interview, and the recruiting team watches the recording.</span></li>
-          <li className="flex gap-3"><Repeat2 size={19} className="shrink-0 mt-0.5 text-[#6eb0f0]" aria-hidden /><span>To keep it fair, we note if you leave this tab or full screen, or if no face or more than one face is visible. A person reviews these notes; nothing is decided automatically.</span></li>
+          <li className="flex gap-3"><Repeat2 size={19} className="shrink-0 mt-0.5 text-[#6eb0f0]" aria-hidden /><span>To keep it fair, we note if you leave full screen, or if no face or more than one face is visible; a person reviews these notes. Stay on this page: each time you switch to another tab or window you get a warning, and the {snap.maxLeaves === 1 ? "first time" : `${ordinal(snap.maxLeaves)} time`} the interview stops and is reported as possible cheating.</span></li>
         </ul>
         <p className="mt-4 text-[14px] text-moon-soft">A quiet room helps, and headphones stop the interviewer from hearing itself.</p>
         {snap.consentNeeded ? (
@@ -235,8 +237,49 @@ function Call({ snap, controller }: { snap: Snapshot; controller: InterviewContr
   );
 }
 
+const ordinal = (n: number) => ({ 1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth" } as Record<number, string>)[n] ?? `${n}th`;
+
+/** Shown when the candidate comes back after leaving the page. Blocks the call until confirmed. */
+function LeaveWarning({ warning, onContinue }: { warning: NonNullable<Snapshot["warning"]>; onContinue: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => button.current?.focus(), [warning.count]);
+  const left = warning.max - warning.count;
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-night/80 backdrop-blur-sm px-5" role="alertdialog" aria-modal="true" aria-labelledby="leave-title" aria-describedby="leave-text">
+      <div className="w-full max-w-[520px] rounded-2xl bg-night-2 ring-1 ring-[#8a3a33] p-7 shadow-[0_24px_60px_-20px_rgba(0,0,0,.8)]">
+        <div className="flex items-center gap-3 text-[#ff9a90]">
+          <TriangleAlert size={22} aria-hidden />
+          <h2 id="leave-title" className="text-[21px] font-bold text-moon">Warning {warning.count} of {warning.max}: you left the interview</h2>
+        </div>
+        <p id="leave-text" dir="auto" className={cx("mt-3 text-[15.5px] leading-relaxed text-moon-soft", isArabic(warning.text) && "font-arabic")}>{warning.text}</p>
+        <div className="mt-5 flex items-center gap-2" aria-hidden>
+          {Array.from({ length: warning.max }, (_, i) => (
+            <span key={i} className={cx("h-2 flex-1 rounded-full", i < warning.count ? "bg-[#ff5a4f]" : "bg-night-rule")} />
+          ))}
+        </div>
+        <p className="mt-2 text-[14px] text-moon">
+          {left === 1 ? "One more time and the interview stops." : `${left} more times and the interview stops.`}
+        </p>
+        <button ref={button} onClick={onContinue} className="mt-6 h-11 px-5 rounded-full bg-moon text-night font-bold hover:bg-white cursor-pointer">
+          I understand, continue the interview
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Finished({ snap, controller }: { snap: Snapshot; controller: InterviewController }) {
   const firstName = snap.candidate.split(" ")[0];
+  if (snap.terminated) {
+    return (
+      <div className="w-full max-w-[640px] flex flex-col items-center text-center py-10">
+        <TriangleAlert size={44} className="text-[#ff9a90]" aria-hidden />
+        <h1 className="mt-5 text-[32px] md:text-[38px] font-bold tracking-[-0.02em] leading-tight">The interview has stopped.</h1>
+        {snap.caption && <p dir="auto" className={cx("mt-4 text-[17px] text-moon-soft max-w-[48ch]", isArabic(snap.caption) && "font-arabic")}>{snap.caption}</p>}
+        <p className="mt-6 text-[15px]" aria-live="polite">{snap.saving ? "Saving the recording. Please keep this page open for a moment…" : "You can close this page."}</p>
+      </div>
+    );
+  }
   return (
     <div className="w-full max-w-[640px] flex flex-col items-center text-center py-10">
       <div className="w-[min(50vw,220px)] opacity-80">

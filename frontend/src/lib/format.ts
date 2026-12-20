@@ -18,6 +18,7 @@ export type Stage = { label: string; tone: "muted" | "door" | "olive" | "amber" 
 
 /** Where the candidate is in the pipeline, in recruiter words. */
 export function stageOf(c: Candidate): Stage {
+  if (c.interview_report?.cheating_suspected) return { label: "Suspected cheating", tone: "brick" };
   if (c.interview_complete && c.recommendation) {
     return {
       advance: { label: "Advance", tone: "olive" as const },

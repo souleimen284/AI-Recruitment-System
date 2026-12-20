@@ -91,6 +91,9 @@ TTS_CACHE_DIR = Path(_env("TTS_CACHE_DIR", "./data/tts_cache"))
 TURN_END_SILENCE_MS = _env_int("TURN_END_SILENCE_MS", 1800)
 NUDGE_AFTER_SECONDS = _env_int("NUDGE_AFTER_SECONDS", 15)
 NO_ANSWER_AFTER_SECONDS = _env_int("NO_ANSWER_AFTER_SECONDS", 45)
+# Leaving the interview page (other tab or window): the candidate is warned each time, and the
+# interview ends as suspected cheating when it happens this many times.
+MAX_PAGE_LEAVES = max(1, _env_int("MAX_PAGE_LEAVES", 3))
 
 # Browser libraries for the candidate page (voice detection, face check), downloaded once from
 # their public CDN and then served by this backend, so candidates do not depend on the CDN.

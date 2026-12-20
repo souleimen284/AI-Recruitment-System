@@ -51,7 +51,7 @@ export default function InboxPage() {
         <div className="grid lg:grid-cols-[minmax(0,22rem)_1fr] border border-rule rounded-lg bg-paper overflow-hidden min-h-[560px]">
           <ul className="border-b lg:border-b-0 lg:border-r border-rule max-h-[70vh] overflow-y-auto">
             {items.map((m) => {
-              const status = STATUS[m.status];
+              const status = m.cheating_suspected ? { label: "Suspected cheating", tone: "brick" as const } : STATUS[m.status];
               const active = current?.invitation_id === m.invitation_id;
               return (
                 <li key={m.invitation_id}>
@@ -122,6 +122,9 @@ function Letter({ mail, onOpenCandidate }: { mail: MailItem; onOpenCandidate: ()
           </li>
         ))}
       </ol>
+      {mail.cheating_suspected && (
+        <p className="mt-4 text-[14px] text-brick font-medium">The interview was stopped: the candidate left the interview page too many times. Review the recording in the candidate file.</p>
+      )}
       {mail.integrity_flags > 0 && (
         <p className="mt-4 text-[13.5px] text-amber">{mail.integrity_flags} integrity signal{mail.integrity_flags > 1 ? "s" : ""} to review in the candidate file.</p>
       )}
