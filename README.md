@@ -419,7 +419,16 @@ python -m src.evaluation.interview_benchmark --repeats 2    # 12 candidates, twi
 
 Results are saved in `data/benchmarks/` (`BENCHMARK_DIR`) and earlier runs are listed for comparison,
 so the effect of a prompt change can be measured. It needs the Groq API; on the free plan count about
-2 minutes per interview; a run waits up to 3 minutes when Groq asks it to slow down. Limits: simulated answers are cleaner than real people, and only the text
+2 minutes per interview; a run waits up to 3 minutes when Groq asks it to slow down.
+
+**Groq's free plan allows about 100 requests a day per model**, and an interview takes roughly 9
+requests from the interviewer's model. The simulated candidates therefore run on a second model
+(`BENCHMARK_SIMULATOR_MODEL`, default `openai/gpt-oss-20b`, with its own allowance; the
+interviewer's model is used if it is not available), so a Quick test takes about half of the daily
+allowance. When a daily limit is reached the run stops, keeps the finished interviews and says so.
+The same limit applies to the whole app: screening a batch of CVs and real interviews also use
+requests. If the menu says "AI not working" with a daily limit, wait as indicated, switch
+`GROQ_MODEL` to another model for the day, or add `OPENROUTER_API_KEY` as a fallback. Limits: simulated answers are cleaner than real people, and only the text
 part (questions, scoring, decisions) is tested, not voice, turn-taking or transcription.
 
 API: `GET /evaluation/interviewer` (progress, latest result, history), `POST /evaluation/interviewer`

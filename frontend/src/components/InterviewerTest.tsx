@@ -42,6 +42,11 @@ export default function InterviewerTest() {
         compared with what they should be. Simulated answers are cleaner than real people, so this checks the
         interviewer's judgement, not the voice part.
       </p>
+      <p className="mt-2 text-[13px] text-ink-faint max-w-[72ch]">
+        Groq's free plan allows about 100 AI requests a day per model. The simulated candidates use a second
+        model (BENCHMARK_SIMULATOR_MODEL) so a Quick test takes roughly half of your interviewer's daily
+        allowance; a Full test may need a paid plan or two days.
+      </p>
 
       <div className="mt-4 rounded-lg bg-paper border border-rule p-5">
         {running ? (
@@ -75,11 +80,18 @@ export default function InterviewerTest() {
               Run the test
             </Button>
             <span className="text-[13px] text-ink-faint">
-              {data && !data.llm_configured ? "Needs the AI: set GROQ_API_KEY in .env." : `About ${minutes} minutes${repeats > 1 ? "; repeats show how stable the scores are" : ""}.`}
+              {data && !data.llm_configured
+                ? "Needs the AI: set GROQ_API_KEY in .env."
+                : `About ${minutes} minutes and ~${count * repeats * 9} requests on your interviewer model${repeats > 1 ? "; repeats show how stable the scores are" : ""}.`}
             </span>
           </div>
         )}
-        {status?.error && <p className="mt-3 text-[14px] text-brick">The last test stopped with an error: {status.error}</p>}
+        {status?.error && (
+          <p className="mt-3 text-[14px] text-brick">
+            {status.error.includes("limit") ? "The last test stopped early, keeping the interviews it finished: " : "The last test stopped with an error: "}
+            {status.error}
+          </p>
+        )}
         <ErrorNote error={start.error ?? state.error} />
       </div>
 
@@ -142,6 +154,7 @@ function Result({ id, isLatest, latest }: { id: string; isLatest: boolean; lates
         {isLatest ? "Latest test" : "Test"} on {when(result.started_at)}, {result.personas.length} candidates
         {result.repeats > 1 ? `, each interviewed ${result.repeats} times` : ""}, model {result.model}.
         {m.unreliable_runs > 0 && <span className="text-amber"> {m.unreliable_runs} interview(s) hit AI errors and were left out.</span>}
+        {result.stopped_early && <span className="text-amber"> Stopped early: {result.stopped_early}</span>}
       </p>
       <ol className={cx("grid grid-cols-2 border-y border-rule", tiles.length === 5 ? "lg:grid-cols-5" : "lg:grid-cols-4")} aria-label="Interviewer test results">
         {tiles.map((t) => (

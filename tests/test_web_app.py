@@ -187,3 +187,15 @@ def test_same_person_cannot_apply_twice_to_one_job(client, monkeypatch, tmp_path
     other = client.post("/jobs", json={"title": f"Apply once {next(_titles)}", "description": "Python", "pass_threshold": 60}).json()
     again = client.post(f"/jobs/{other['job_id']}/candidates/upload", files={"files": ("a.pdf", b"first version", "application/pdf")}).json()[0]
     assert not again["duplicate"]
+
+
+def test_rate_limit_messages_say_which_limit_and_how_long():
+    from src.llm import rate_limit_message
+
+    daily = Exception("Rate limit reached for model `openai/gpt-oss-120b` in organization `org_1` service tier "
+                      "`on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24.5s.")
+    text = rate_limit_message(daily)
+    assert "daily request limit (100) for openai/gpt-oss-120b" in text and "14 min" in text and "GROQ_MODEL" in text
+    assert "org_1" not in text
+    minute = Exception("Rate limit reached for model `m` on tokens per minute (TPM): Limit 8000. Please try again in 6.2s.")
+    assert "per-minute token limit" in rate_limit_message(minute) and "6 s" in rate_limit_message(minute)

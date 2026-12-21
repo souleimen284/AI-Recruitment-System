@@ -28,8 +28,8 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from src.chatbot.interview_bot import InterviewBot
-from src.config import BENCHMARK_DIR, GROQ_MODEL
-from src.llm import groq_client
+from src.config import BENCHMARK_DIR, BENCHMARK_SIMULATOR_MODEL, GROQ_MODEL
+from src.llm import LLMRateLimitedError, groq_client
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +224,27 @@ class CountingClient:
 
 
 def simulate_answer(client: Any, model: str, persona: Persona, transcript: list[dict[str, Any]]) -> str:
-    """The simulated candidate's next answer, given the conversation so far."""
+    """The simulated candidate's next answer, given the conversation so far.
+
+    Uses BENCHMARK_SIMULATOR_MODEL when set (its own free allowance), and the interviewer's model
+    if that one is not available on this account.
+    """
+    simulator = BENCHMARK_SIMULATOR_MODEL or model
+    if simulator != model and simulator not in _unavailable_models:
+        try:
+            return _simulate(client, simulator, persona, transcript)
+        except LLMRateLimitedError:
+            raise
+        except Exception as exc:  # e.g. model not found on this account: use the interviewer's model
+            logger.warning("Simulator model %s failed (%s); using %s", simulator, exc, model)
+            _unavailable_models.add(simulator)
+    return _simulate(client, model, persona, transcript)
+
+
+_unavailable_models: set[str] = set()
+
+
+def _simulate(client: Any, model: str, persona: Persona, transcript: list[dict[str, Any]]) -> str:
     system = SIMULATOR_SYSTEM.format(
         name=persona.name,
         behaviour=persona.behaviour,
@@ -431,6 +451,7 @@ def _run(
     total = len(chosen) * repeats
     runs: list[dict[str, Any]] = []
     started = datetime.now(timezone.utc)
+    stopped: str | None = None
     for repeat in range(repeats):
         for persona in chosen:
             if progress:
@@ -438,9 +459,15 @@ def _run(
             result = interview_persona(persona, client, model)
             result["repeat"] = repeat + 1
             runs.append(result)
+            daily = next((e for e in result["llm_errors"] if "daily" in e), None)
+            if daily:  # nothing more will work today: stop instead of failing every interview
+                stopped = daily.split(": ", 1)[-1]
+                break
+        if stopped:
+            break
     if progress:
         progress(total, total, "")
-    summary = summarize(runs, chosen)
+    summary = summarize(runs, [p for p in chosen if any(r["persona"] == p.id for r in runs)])
     return {
         "id": started.strftime("%Y%m%d-%H%M%S"),
         "started_at": started.isoformat(),
@@ -448,6 +475,8 @@ def _run(
         "model": model,
         "repeats": repeats,
         "personas": [p.id for p in chosen],
+        "simulator_model": BENCHMARK_SIMULATOR_MODEL or model,
+        "stopped_early": stopped,
         **summary,
         "runs": runs,
     }
@@ -498,7 +527,7 @@ class BenchmarkJob:
         try:
             result = run_benchmark(persona_ids, repeats, client=client, progress=self._progress)
             save_result(result)
-            self.status.update(running=False, last_id=result["id"])
+            self.status.update(running=False, last_id=result["id"], error=result.get("stopped_early"))
         except Exception as exc:  # report it in the app instead of losing it in a thread
             logger.exception("Interviewer test failed")
             self.status.update(running=False, error=str(exc)[:300])

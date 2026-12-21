@@ -61,6 +61,44 @@ def retry_after_seconds(exc: Exception, default: float = 5.0) -> float:
     return default
 
 
+LIMIT_NAMES = {
+    "requests per day": "free daily request limit",
+    "tokens per day": "free daily token limit",
+    "requests per minute": "per-minute request limit",
+    "tokens per minute": "per-minute token limit",
+}
+
+
+def _format_wait(seconds: float) -> str:
+    seconds = int(seconds + 0.5)
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours} h {minutes} min"
+    if minutes:
+        return f"{minutes} min {secs} s" if secs and minutes < 10 else f"{minutes} min"
+    return f"{secs} s"
+
+
+def rate_limit_message(exc: Exception) -> str:
+    """Which limit the provider hit, and how long it asks to wait, in plain words."""
+    text = str(exc)
+    which = next((name for key, name in LIMIT_NAMES.items() if key in text.lower()), "rate limit")
+    model = re.search(r"model `([^`]+)`", text)
+    limit = re.search(r"Limit (\d+)", text)
+    wait = _format_wait(retry_after_seconds(exc, default=0.0))
+    model_part = f" for {model.group(1)}" if model else ""
+    limit_part = f" ({limit.group(1)})" if limit else ""
+    asks = f" It asks to wait {wait}." if wait != "0 s" else ""
+    advice = (
+        " Wait, set GROQ_MODEL in .env to another model (each has its own allowance), or add "
+        "OPENROUTER_API_KEY as a fallback."
+        if "daily" in which
+        else " Wait a minute and try again."
+    )
+    return f"Groq's {which}{limit_part}{model_part} is used up.{asks}{advice}"
+
+
 def _is_rate_limited(exc: Exception) -> bool:
     return isinstance(exc, RateLimitError) or getattr(exc, "status_code", None) == 429
 
@@ -76,10 +114,7 @@ def call_with_rate_limit_wait(create: Any, kwargs: dict[str, Any], max_wait: flo
                 raise
             delay = retry_after_seconds(exc) + 0.5
             if waited + delay > max_wait:
-                raise LLMRateLimitedError(
-                    f"Rate limit still reached after waiting {waited:.0f}s. Free tiers allow few "
-                    "requests per minute; wait a minute or use a model with higher limits."
-                ) from exc
+                raise LLMRateLimitedError(rate_limit_message(exc)) from exc
             logger.info("LLM rate limit reached; waiting %.1fs before retrying", delay)
             time.sleep(delay)
             waited += delay
@@ -218,7 +253,7 @@ def describe_llm_error(exc: Exception) -> str:
     if isinstance(exc, AuthenticationError) or status == 401:
         return "Invalid or revoked API key (HTTP 401). Create a new key at console.groq.com and put it in .env."
     if isinstance(exc, RateLimitError) or status == 429:
-        return "Rate limit or quota reached (HTTP 429). Wait a minute or check your Groq usage limits."
+        return rate_limit_message(exc)
     if status == 403:
         return "Access denied by the provider (HTTP 403)."
     if status == 404:

@@ -149,3 +149,50 @@ def test_simulator_is_told_its_level_and_knowledge_limit():
     llm.chat.completions.create = capture
     bench.simulate_answer(llm, "m", persona("weak"), [{"role": "assistant", "content": "What is FastAPI?"}])
     assert "YOUR REAL LEVEL FOR THIS JOB: 15/100" in seen["system"] and "KNOWLEDGE LIMIT" in seen["system"]
+
+
+class DailyLimitLLM(ScriptedLLM):
+    """Works for a few calls, then Groq's daily limit is used up."""
+
+    def __init__(self, calls_allowed: int):
+        super().__init__()
+        self.allowed = calls_allowed
+
+    def create(self, **kwargs):
+        self.allowed -= 1
+        if self.allowed < 0:
+            from src.llm import LLMRateLimitedError
+
+            raise LLMRateLimitedError("Groq's free daily request limit (100) for openai/gpt-oss-120b is used up.")
+        return super().create(**kwargs)
+
+
+def test_a_run_stops_when_the_daily_limit_is_used_up():
+    result = bench.run_benchmark(["expert", "weak", "average"], client=DailyLimitLLM(calls_allowed=12), model="m")
+    assert len(result["runs"]) == 1 and not result["runs"][0]["reliable"]  # stopped after the first failure
+    assert "daily request limit" in result["stopped_early"]
+
+
+def test_simulator_uses_its_own_model_and_falls_back(monkeypatch):
+    monkeypatch.setattr(bench, "BENCHMARK_SIMULATOR_MODEL", "sim-model")
+    monkeypatch.setattr(bench, "_unavailable_models", set())
+    llm = ScriptedLLM()
+    models = []
+    real = llm.create
+
+    def record(**kwargs):
+        models.append(kwargs["model"])
+        if kwargs["model"] == "missing-model":
+            raise RuntimeError("Error code: 404 model not found")
+        return real(**kwargs)
+
+    llm.chat.completions.create = record
+    bench.simulate_answer(llm, "main-model", persona("expert"), [{"role": "assistant", "content": "Hi?"}])
+    assert models == ["sim-model"]
+    monkeypatch.setattr(bench, "BENCHMARK_SIMULATOR_MODEL", "missing-model")
+    models.clear()
+    answer = bench.simulate_answer(llm, "main-model", persona("expert"), [{"role": "assistant", "content": "Hi?"}])
+    assert models == ["missing-model", "main-model"] and answer.startswith("GOOD")
+    models.clear()
+    bench.simulate_answer(llm, "main-model", persona("expert"), [{"role": "assistant", "content": "Hi?"}])
+    assert models == ["main-model"]  # remembered: no second try on the missing model

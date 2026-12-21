@@ -216,6 +216,8 @@ export type BenchmarkResult = {
   candidates?: BenchmarkCandidate[];
   findings?: string[];
   runs?: BenchmarkRun[];
+  stopped_early?: string | null;
+  simulator_model?: string;
 };
 
 export type BenchmarkState = {
