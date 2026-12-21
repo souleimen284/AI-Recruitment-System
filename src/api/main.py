@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.api.benchmark import router as benchmark_router
 from src.api.common import (
     _apply_interview_result,
     _clamp,
@@ -711,6 +712,7 @@ def _get_interview_or_404(db: Session, session_id: str, candidate_id: int) -> In
 
 # Registered last so /interview/{token} cannot shadow routes such as /interview/graph.
 app.include_router(voice_router)
+app.include_router(benchmark_router)
 
 
 # --- Sample data (fictional jobs and CVs in samples/) -------------------------------------

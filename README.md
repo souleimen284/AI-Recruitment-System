@@ -367,6 +367,49 @@ beside it in a table or tooltip.
 The typed-chat interview API (`/candidates/{id}/interview/start`, `/answer`, `/report`) is still
 available for scripts and tests; candidates use the voice interview.
 
+## Interviewer Test (simulated candidates)
+
+How do we know the interview scores are right? With real candidates nobody knows the true level, so
+the project tests the interviewer the way any program is tested: with inputs whose right answer is
+known in advance.
+
+`src/evaluation/interview_benchmark.py` defines 12 simulated candidates for the *Senior Python Backend
+Developer* job, each with a CV, a behaviour and a true level: an expert, a strong but brief engineer, a
+strong engineer answering in French, a solid mid-level, a nervous but competent one, an average
+generalist, an honest junior, a confident bluffer, an evasive one, a weak one, an off-topic one and a
+rude one. A second LLM plays each candidate and answers the real LangGraph interviewer turn by turn;
+the interviewer does not know it is a simulation.
+
+Each interview is checked against what should happen:
+
+| Check | Meaning |
+|---|---|
+| Ranking by true level | Spearman rank correlation between true levels and interview scores (1 = same order) |
+| Scores in the expected range | Each candidate has a range its score should fall in (e.g. expert 75-100, weak 0-35) |
+| Early stops | Weak, off-topic and rude candidates should be stopped early; good ones never |
+| Follow-ups | Vague answers (average, bluffer, evasive) should get at least one follow-up |
+| Stability | With repeats, how much the same candidate's score varies |
+
+An interview where an AI call failed (the interviewer would quietly fall back to simple rules) is
+marked unreliable and left out of the metrics. The test also writes plain-language findings such as
+"Too generous with the evasive candidate: 49, expected at most 45", which point to what to fix.
+
+Run it from **Insights > How good is the AI interviewer?** (quick: 6 candidates, full: 12, each
+interviewed 1-3 times; it runs in the background and shows progress), or from a terminal:
+
+```bash
+python -m src.evaluation.interview_benchmark --quick        # 6 candidates
+python -m src.evaluation.interview_benchmark --repeats 2    # 12 candidates, twice each
+```
+
+Results are saved in `data/benchmarks/` (`BENCHMARK_DIR`) and earlier runs are listed for comparison,
+so the effect of a prompt change can be measured. It needs the Groq API; on the free plan count about
+2 minutes per interview. Limits: simulated answers are cleaner than real people, and only the text
+part (questions, scoring, decisions) is tested, not voice, turn-taking or transcription.
+
+API: `GET /evaluation/interviewer` (progress, latest result, history), `POST /evaluation/interviewer`
+with `{"quick": true, "repeats": 1}`, `GET /evaluation/interviewer/{run_id}` (with transcripts).
+
 ## Interview Agent (LangGraph)
 
 The interview is a LangGraph state machine (`src/chatbot/interview_graph.py`). Each

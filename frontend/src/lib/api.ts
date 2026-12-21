@@ -162,6 +162,70 @@ export type DecisionRow = {
   interview_finished_at: string | null;
 };
 
+export type BenchmarkMetrics = {
+  rank_correlation: number | null;
+  within_band: number | null;
+  mean_abs_error: number | null;
+  early_stop_correct: number | null;
+  follow_up_correct: number | null;
+  mean_spread: number | null;
+  candidates_passed: number;
+  candidates_scored: number;
+  unreliable_runs: number;
+};
+
+export type BenchmarkCandidate = {
+  persona: string;
+  name: string;
+  kind: string;
+  level: number;
+  band: [number, number];
+  scores: number[];
+  mean: number | null;
+  spread: number | null;
+  in_band: boolean | null;
+  ended_early: boolean[];
+  stop_expected: boolean | null;
+  stop_ok: boolean | null;
+  follow_ups: number[];
+  follow_up_ok: boolean | null;
+  passed: boolean;
+  unreliable_runs: number;
+};
+
+export type BenchmarkRun = {
+  persona: string;
+  repeat: number;
+  score: number | null;
+  ended_early: boolean;
+  end_reason: string | null;
+  follow_ups: number;
+  reliable: boolean;
+  llm_errors: string[];
+  transcript: { role: "assistant" | "user"; content: string; kind: string | null }[];
+};
+
+export type BenchmarkResult = {
+  id: string;
+  started_at: string;
+  finished_at: string;
+  model: string;
+  repeats: number;
+  personas: string[];
+  metrics: BenchmarkMetrics;
+  candidates?: BenchmarkCandidate[];
+  findings?: string[];
+  runs?: BenchmarkRun[];
+};
+
+export type BenchmarkState = {
+  status: { running: boolean; done?: number; total?: number; current?: string; error?: string | null; last_id?: string };
+  llm_configured: boolean;
+  personas: { id: string; name: string; kind: string; level: number; quick: boolean }[];
+  latest: BenchmarkResult | null;
+  history: BenchmarkResult[];
+};
+
 export type Health = { status: string; llm_configured: boolean; llm_working?: boolean; llm_error?: string | null };
 
 export class ApiError extends Error {
@@ -221,6 +285,10 @@ export const api = {
     request<Candidate>(`/candidates/${candidateId}/decision`, { method: "POST", body: JSON.stringify({ decision, reason }) }),
   reopenDecision: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}/decision`, { method: "DELETE" }),
   decisions: () => request<DecisionRow[]>("/decisions"),
+  interviewerTest: () => request<BenchmarkState>("/evaluation/interviewer"),
+  startInterviewerTest: (quick: boolean, repeats: number) =>
+    request<BenchmarkState["status"]>("/evaluation/interviewer", { method: "POST", body: JSON.stringify({ quick, repeats }) }),
+  interviewerTestRun: (id: string) => request<BenchmarkResult>(`/evaluation/interviewer/${id}`),
   mailbox: (jobId?: number) => request<MailItem[]>(`/mailbox${jobId ? `?job_id=${jobId}` : ""}`),
   proctoring: (candidateId: number) => request<Proctoring>(`/candidates/${candidateId}/proctoring`),
   breakdown: (candidateId: number) => request<Breakdown>(`/candidates/${candidateId}/breakdown`),
