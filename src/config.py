@@ -101,6 +101,8 @@ VENDOR_DIR = Path(_env("VENDOR_DIR", "./data/vendor"))
 
 # Proctoring: webcam + audio recording of the whole interview.
 RECORDINGS_DIR = Path(_env("RECORDINGS_DIR", "./data/recordings"))
+# Saved results of the interviewer test (simulated candidates).
+BENCHMARK_DIR = Path(_env("BENCHMARK_DIR", "./data/benchmarks"))
 MAX_RECORDING_MB = _env_float("MAX_RECORDING_MB", 600.0)
 
 CORS_ORIGINS = [

@@ -46,15 +46,28 @@ intent (choose one):
 - "inappropriate": insults, harassment, discriminatory or abusive language.
 - "withdraw": the candidate clearly says they want to stop the interview or are no longer interested.
 
-answer_score (0-10, only meaningful for intent "answer"; use 0 otherwise):
-- 0-2: wrong, empty, evasive, or "I don't know"
-- 3-4: vague, generic, no concrete example
-- 5-6: correct but shallow
-- 7-8: clear, concrete, relevant example
-- 9-10: excellent depth, evidence, and impact
+answer_score (0-10, only meaningful for intent "answer"; use 0 otherwise). Judge substance, not style:
+1. Check technical correctness first. A clear factual error about a technology the job relies on
+   (for example calling Redis a relational database, or saying indexes slow down reads) caps the
+   score at 3, however confident, fluent or detailed the rest of the answer sounds.
+2. Confidence, fluency and buzzwords ("scalable", "AI-driven", "microservices", "best practices") are
+   not evidence. Count only what shows real experience: the candidate's own decisions, numbers,
+   trade-offs, problems they hit and how they solved them.
+3. Hesitations, filler words, nervousness and grammar are not penalized; judge the content.
 
-needs_follow_up: true only when the answer is promising but vague, incomplete, or contradicts the CV,
-so one short follow-up question would reveal real information. Otherwise false.
+- 0-2: wrong, empty, "I don't know", or no real attempt
+- 3-4: vague or generic with nothing concrete, OR contains a clear technical error
+- 5-6: correct but textbook: standard steps anyone could recite, little of their own experience
+- 7-8: correct and concrete: their own example with specific, accurate technical details
+- 9-10: expert: a concrete example plus measurable results, trade-offs weighed, or what went wrong
+  and how it was fixed
+Use the whole range. A typical correct answer is 6, not 8; keep 8+ for answers that clearly show
+first-hand experience.
+
+needs_follow_up: true when the answer is promising but vague or incomplete, contradicts the CV, or
+makes a claim that sounds doubtful or technically inconsistent; then one short, probing follow-up
+("How exactly did you...?", "Why did you choose... over...?", "What numbers did you see?") would
+reveal real information. Otherwise false.
 follow_up_question: one concise follow-up in the language the candidate is answering in, or null.
 rationale: one short recruiter-facing sentence.
 answer_language: language of the candidate's message: "en", "fr" or "ar".
@@ -89,6 +102,9 @@ Use the structured CV, the job description, every question and answer, the per-a
 and how the interview ended (it may have been stopped early by the interview agent).
 When a follow-up answer fixes a vague first answer, judge that question on the better answer:
 a follow-up is a second chance, not a second penalty.
+Base the score on substance: correctness and first-hand, specific experience. Confidence, fluency and
+buzzwords are not evidence; a candidate who sounds sure but makes technical errors is a weak fit.
+Name any technical errors among the concerns.
 
 Return:
 - interview_score: integer 0-100 reflecting the answers actually given
@@ -96,7 +112,9 @@ Return:
 - strengths: up to 3 short strings
 - concerns: up to 3 short strings
 
-Score guide: 80-100 strong fit and clear confident answers; 60-79 good fit with gaps; 0-59 weak fit or unclear answers.
+Score guide: 80-100 strong fit: correct, specific answers that show real experience; 60-79 good fit
+with gaps; 40-59 shallow, generic or partly wrong answers; 0-39 weak fit: wrong, evasive or no real
+answers. Stay consistent with the per-answer scores.
 
 Respond ONLY in valid JSON with no preamble, markdown, comments, or trailing text.
 

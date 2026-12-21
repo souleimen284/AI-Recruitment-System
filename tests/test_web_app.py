@@ -1,5 +1,7 @@
 """Endpoints used by the React web app: the app itself, sample data and the candidate breakdown."""
 
+import itertools
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -41,7 +43,7 @@ def test_samples_listed(client):
 def test_sample_cv_upload_scores_invites_and_dedupes(client):
     sample = load_sample_jobs()[0]
     job = client.post("/jobs", json={
-        "title": sample["title"], "description": sample["description"],
+        "title": f"{sample['title']} {next(_titles)}", "description": sample["description"],
         "requirements": {"required_skills": sample["required_skills"]}, "pass_threshold": 60,
     }).json()
     filename = sample["expected"]["strong"][0]
@@ -61,12 +63,15 @@ def test_sample_cv_upload_scores_invites_and_dedupes(client):
     assert client.get("/candidates/999999/breakdown").status_code == 404
 
 
+_titles = itertools.count(1)
+
+
 def _interviewed_candidate(client, recommendation: str) -> int:
     """A screened candidate whose interview is finished with the given AI suggestion."""
     from src.api.db import Candidate, InterviewSession, SessionLocal
 
     sample = load_sample_jobs()[0]
-    job = client.post("/jobs", json={"title": "Decision test", "description": sample["description"], "pass_threshold": 60}).json()
+    job = client.post("/jobs", json={"title": f"Decision test {next(_titles)}", "description": sample["description"], "pass_threshold": 60}).json()
     filename = sample["expected"]["strong"][0]
     client.post(f"/jobs/{job['job_id']}/samples/{filename}")
     candidate_id = client.get(f"/jobs/{job['job_id']}/candidates").json()[0]["candidate_id"]
@@ -105,7 +110,7 @@ def test_recruiter_confirms_or_overrides_the_ai(client):
 
 def test_no_decision_before_the_interview_ends(client):
     sample = load_sample_jobs()[0]
-    job = client.post("/jobs", json={"title": "Early", "description": sample["description"], "pass_threshold": 60}).json()
+    job = client.post("/jobs", json={"title": f"Early {next(_titles)}", "description": sample["description"], "pass_threshold": 60}).json()
     client.post(f"/jobs/{job['job_id']}/samples/{sample['expected']['strong'][0]}")
     candidate = client.get(f"/jobs/{job['job_id']}/candidates").json()[0]
     assert not candidate["awaiting_decision"]
@@ -127,7 +132,7 @@ def test_decisions_page_lists_every_job(client):
     rows = {r["candidate_id"]: r for r in client.get("/decisions").json()}
     assert rows[waiting]["decision"] is None and rows[waiting]["ai_suggestion"] == "advance"
     assert rows[decided]["decision"] == "hold" and rows[decided]["ai_overridden"] and rows[decided]["reason"] == "Good answers, weak CV"
-    assert rows[decided]["job_title"] == "Decision test" and rows[decided]["job_id"] != rows[waiting]["job_id"]
+    assert rows[decided]["job_title"].startswith("Decision test") and rows[decided]["job_id"] != rows[waiting]["job_id"]
     order = [r["candidate_id"] for r in client.get("/decisions").json()]
     assert order.index(waiting) < order.index(decided)  # candidates still waiting come first
 
@@ -137,7 +142,48 @@ def test_all_candidates_across_jobs(client):
     second = _interviewed_candidate(client, "hold")
     everyone = {c["candidate_id"]: c for c in client.get("/candidates").json()}
     assert {first, second} <= set(everyone)
-    assert everyone[first]["job_id"] != everyone[second]["job_id"] and everyone[first]["job_title"] == "Decision test"
+    assert everyone[first]["job_id"] != everyone[second]["job_id"] and everyone[first]["job_title"].startswith("Decision test")
     one = client.get(f"/candidates/{first}").json()
     assert one["candidate_id"] == first and one["recommendation"] == "advance"
     assert client.get("/candidates/999999").status_code == 404
+
+
+
+def test_job_names_are_unique(client):
+    first = client.post("/jobs", json={"title": "Unique Role Tester", "description": "x", "pass_threshold": 60})
+    assert first.status_code == 200
+    for clash in ("Unique Role Tester", "  unique   role tester ", "UNIQUE ROLE TÉSTER"):
+        again = client.post("/jobs", json={"title": clash, "description": "y", "pass_threshold": 60})
+        assert again.status_code == 409 and "already exists" in again.json()["detail"]
+    assert client.post("/jobs", json={"title": "Unique Role Tester (Sfax)", "description": "z", "pass_threshold": 60}).status_code == 200
+    assert client.post("/jobs", json={"title": "   ", "description": "z", "pass_threshold": 60}).status_code == 422
+
+
+def test_same_person_cannot_apply_twice_to_one_job(client, monkeypatch, tmp_path):
+    """A second CV file from the same person (same e-mail, or same name) is refused for that job."""
+    people = {
+        "a.pdf": {"full_name": "Sami Ferchichi", "email": "Sami@Example.com"},
+        "b.pdf": {"full_name": "S. Ferchichi", "email": "sami@example.com "},  # new CV version, same e-mail
+        "c.pdf": {"full_name": "Sâmi  FERCHICHI", "email": None},  # same name, no e-mail
+        "d.pdf": {"full_name": "Ines Mabrouk", "email": "ines@example.com"},
+    }
+    monkeypatch.setattr(main, "parse_cv_file", lambda path, client: {**people[path.name.split("_", 1)[1]], "skills": ["Python"]})
+    job = client.post("/jobs", json={"title": f"Apply once {next(_titles)}", "description": "Python", "pass_threshold": 60}).json()
+
+    def upload(name: str, text: str):
+        return client.post(f"/jobs/{job['job_id']}/candidates/upload", files={"files": (name, text.encode(), "application/pdf")}).json()[0]
+
+    assert not upload("a.pdf", "first version")["duplicate"]
+    by_email = upload("b.pdf", "second version")
+    assert by_email["duplicate"] and "same e-mail" in by_email["duplicate_reason"]
+    by_name = upload("c.pdf", "third version")
+    assert by_name["duplicate"] and "already applied" in by_name["duplicate_reason"]
+    same_file = upload("a.pdf", "first version")
+    assert same_file["duplicate"] and "exact file" in same_file["duplicate_reason"]
+    assert not upload("d.pdf", "someone else")["duplicate"]
+    assert len(client.get(f"/jobs/{job['job_id']}/candidates").json()) == 2
+
+    # Applying to another job is still allowed.
+    other = client.post("/jobs", json={"title": f"Apply once {next(_titles)}", "description": "Python", "pass_threshold": 60}).json()
+    again = client.post(f"/jobs/{other['job_id']}/candidates/upload", files={"files": ("a.pdf", b"first version", "application/pdf")}).json()[0]
+    assert not again["duplicate"]

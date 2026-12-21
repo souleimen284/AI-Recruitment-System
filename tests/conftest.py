@@ -11,6 +11,7 @@ os.environ["API_DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["UPLOAD_DIR"] = f"{_tmp}/uploads"
 os.environ["PUBLIC_BASE_URL"] = "http://localhost:8080"
 os.environ["RECORDINGS_DIR"] = f"{_tmp}/recordings"
+os.environ["BENCHMARK_DIR"] = f"{_tmp}/benchmarks"
 os.environ["TTS_CACHE_DIR"] = f"{_tmp}/tts_cache"
 os.environ["VOICES_DIR"] = f"{_tmp}/voices"
 os.environ["TTS_ENGINE"] = "browser"  # tests never download voices; TTS tests patch the engine

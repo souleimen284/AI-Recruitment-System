@@ -292,21 +292,26 @@ npm run build    # writes src/web/dist
 ### Jobs
 
 Create a job (title, description, required skills, pass mark) or start from a sample job.
-The job you choose is remembered: Candidates, Decisions and Insights each have a job selector next
+Two jobs cannot have the same name (case, accents and extra spaces are ignored): the form warns
+while you type, and the API answers 409. The job you choose is remembered: Candidates, Decisions and Insights each have a job selector next
 to their title.
 
 ### Candidates
 
-Drop PDF/DOCX/TXT CVs (or add the sample CVs). Each CV is parsed, scored and placed in a ranked
+Drop PDF or DOCX CVs (or add the sample CVs). Each CV is parsed, scored and placed in a ranked
 ledger with its CV match against the pass mark, interview score, final score and stage.
 
 Choose one job or *All jobs* next to the title, and filter by stage (CV rejected, invited,
-interviewing, to decide, accepted, on hold, rejected), each with its count; the list downloads as
+interviewing, to decide, accepted, on hold, rejected), each with its count, and search by name
+(case and accents ignored); the list downloads as
 CSV. CVs are added and the pass mark changed with one job selected. A candidate's file opens over
 whichever page you are on (Candidates, Decisions, Inbox, Insights) and the browser's Back button
 closes it. API: `GET /candidates`, `GET /candidates/{id}`.
 
-- A file already uploaded for the same job (same content) is skipped instead of being scored twice.
+- A person applies once per job. A CV is not added when the same file was already uploaded for the
+  job, or when the CV's e-mail or full name matches an earlier applicant to that job (a new CV
+  version from the same person); the page says who already applied. The same person can still
+  apply to other jobs.
 - Scanned/image-only or corrupted files are rejected with a clear message.
 - Moving the pass mark re-classifies candidates without re-scoring and invites newly passing ones.
 - Clicking a candidate opens their file: scores and a five-axis profile, the AI's reasons, skills,
@@ -366,6 +371,59 @@ beside it in a table or tooltip.
 
 The typed-chat interview API (`/candidates/{id}/interview/start`, `/answer`, `/report`) is still
 available for scripts and tests; candidates use the voice interview.
+
+## Interviewer Test (simulated candidates)
+
+How do we know the interview scores are right? With real candidates nobody knows the true level, so
+the project tests the interviewer the way any program is tested: with inputs whose right answer is
+known in advance.
+
+`src/evaluation/interview_benchmark.py` defines 12 simulated candidates for the *Senior Python Backend
+Developer* job, each with a CV, a behaviour and a true level: an expert, a strong but brief engineer, a
+strong engineer answering in French, a solid mid-level, a nervous but competent one, an average
+generalist, an honest junior, a confident bluffer, an evasive one, a weak one, an off-topic one and a
+rude one. A second LLM plays each candidate and answers the real LangGraph interviewer turn by turn;
+the interviewer does not know it is a simulation.
+
+The simulated candidate is told its level and to know only what its character would know, so a
+weak candidate does not "leak" the right answers the simulating AI knows.
+
+Each interview is checked against what should happen:
+
+| Check | Meaning |
+|---|---|
+| Ranking by true level | Spearman rank correlation between true levels and interview scores (1 = same order) |
+| Scores in the expected range | Each candidate has a range its score should fall in (e.g. expert 75-100, weak 0-35) |
+| Early stops | Weak, off-topic and rude candidates should be stopped early; good ones never |
+| Follow-ups | Vague answers (average, bluffer, evasive) should get at least one follow-up |
+| Stability | With repeats, how much the same candidate's score varies |
+
+An interview where an AI call failed (the interviewer would quietly fall back to simple rules) is
+marked unreliable and left out of the metrics. The test also writes plain-language findings such as
+"Too generous with the evasive candidate: 49, expected at most 45", which point to what to fix.
+
+What the first run found, and what changed: the interviewer gave almost every fluent answer 8/10,
+so a confident bluffer making technical errors ("Redis as a relational store") scored 78, close to
+the expert's 82. The scoring rules now check technical correctness first (a clear error about a core
+technology caps an answer at 3/10), say that confidence and buzzwords are not evidence, define what
+separates a textbook answer (5-6) from first-hand experience (7-8) and expert depth (9-10), and ask
+probing follow-ups on doubtful claims. Run the test again to measure the effect.
+
+Run it from **Insights > How good is the AI interviewer?** (quick: 6 candidates, full: 12, each
+interviewed 1-3 times; it runs in the background and shows progress), or from a terminal:
+
+```bash
+python -m src.evaluation.interview_benchmark --quick        # 6 candidates
+python -m src.evaluation.interview_benchmark --repeats 2    # 12 candidates, twice each
+```
+
+Results are saved in `data/benchmarks/` (`BENCHMARK_DIR`) and earlier runs are listed for comparison,
+so the effect of a prompt change can be measured. It needs the Groq API; on the free plan count about
+2 minutes per interview; a run waits up to 3 minutes when Groq asks it to slow down. Limits: simulated answers are cleaner than real people, and only the text
+part (questions, scoring, decisions) is tested, not voice, turn-taking or transcription.
+
+API: `GET /evaluation/interviewer` (progress, latest result, history), `POST /evaluation/interviewer`
+with `{"quick": true, "repeats": 1}`, `GET /evaluation/interviewer/{run_id}` (with transcripts).
 
 ## Interview Agent (LangGraph)
 

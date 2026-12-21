@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import re
+import unicodedata
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.api.benchmark import router as benchmark_router
 from src.api.common import (
     _apply_interview_result,
     _clamp,
@@ -133,6 +135,7 @@ class CandidateUploadResult(BaseModel):
     passed_filter: bool
     llm_justification: list[str] = []
     duplicate: bool = False
+    duplicate_reason: str | None = None
 
 
 class CandidateDetail(BaseModel):
@@ -230,8 +233,17 @@ def health(check_llm_call: bool = Query(default=False, alias="check_llm")) -> di
 
 @app.post("/jobs", response_model=JobCreated)
 async def create_job(payload: JobCreate, db: Session = Depends(get_db)) -> JobCreated:
+    title = " ".join(payload.title.split())
+    if not title:
+        raise HTTPException(status_code=422, detail="Give the job a title.")
+    taken = next((j for j in db.query(Job).all() if _same_text(j.title, title)), None)
+    if taken is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f'A job named "{taken.title}" already exists. Choose a different name, for example by adding the team or location.',
+        )
     job = Job(
-        title=payload.title,
+        title=title,
         description=payload.description,
         requirements_json=_json_dumps(payload.requirements or {}),
         pass_threshold=payload.pass_threshold,
@@ -377,7 +389,7 @@ async def ingest_cv(db: Session, job: Job, filename: str, content: bytes) -> Can
         .first()
     )
     if existing:
-        return _upload_result(existing, duplicate=True)
+        return _upload_result(existing, duplicate=True, reason="This exact file was already uploaded for this job.")
 
     path = UPLOAD_DIR / f"{uuid4().hex}_{filename}"
     path.write_bytes(content)
@@ -387,6 +399,13 @@ async def ingest_cv(db: Session, job: Job, filename: str, content: bytes) -> Can
         path.unlink(missing_ok=True)
         detail = str(exc).replace(path.name, filename)
         raise HTTPException(status_code=422, detail=detail) from exc
+
+    # The same person may send another file (a new CV version): one application per job.
+    already = _same_person(db, job, parsed_cv)
+    if already is not None:
+        path.unlink(missing_ok=True)
+        existing, reason = already
+        return _upload_result(existing, duplicate=True, reason=reason)
 
     candidate = Candidate(
         job_id=job.id,
@@ -598,7 +617,29 @@ async def _read_upload(upload: UploadFile) -> tuple[str, bytes]:
     return filename, content
 
 
-def _upload_result(candidate: Candidate, duplicate: bool = False) -> CandidateUploadResult:
+def _same_text(a: str | None, b: str | None) -> bool:
+    """Equal ignoring case, accents and extra spaces ("Senior  Développeur" = "senior developpeur")."""
+    def norm(value: str | None) -> str:
+        decomposed = unicodedata.normalize("NFKD", value or "")
+        return " ".join("".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold().split())
+
+    return bool(norm(a)) and norm(a) == norm(b)
+
+
+def _same_person(db: Session, job: Job, parsed_cv: dict[str, Any]) -> tuple[Candidate, str] | None:
+    """An earlier application to this job by the same person: same e-mail, or same full name."""
+    email = str(parsed_cv.get("email") or "").strip().lower()
+    name = parsed_cv.get("full_name")
+    for other in db.query(Candidate).filter(Candidate.job_id == job.id).all():
+        other_cv = _json_loads(other.parsed_cv_json, {})
+        if email and str(other_cv.get("email") or "").strip().lower() == email:
+            return other, f"{other.name or 'This candidate'} already applied to this job with the same e-mail ({email})."
+        if name and _same_text(other_cv.get("full_name") or other.name, name):
+            return other, f"{other.name} already applied to this job."
+    return None
+
+
+def _upload_result(candidate: Candidate, duplicate: bool = False, reason: str | None = None) -> CandidateUploadResult:
     return CandidateUploadResult(
         candidate_id=candidate.id,
         name=candidate.name,
@@ -609,6 +650,7 @@ def _upload_result(candidate: Candidate, duplicate: bool = False) -> CandidateUp
         passed_filter=candidate.passed_filter,
         llm_justification=_json_loads(candidate.justification_json, []),
         duplicate=duplicate,
+        duplicate_reason=reason if duplicate else None,
     )
 
 
@@ -711,6 +753,7 @@ def _get_interview_or_404(db: Session, session_id: str, candidate_id: int) -> In
 
 # Registered last so /interview/{token} cannot shadow routes such as /interview/graph.
 app.include_router(voice_router)
+app.include_router(benchmark_router)
 
 
 # --- Sample data (fictional jobs and CVs in samples/) -------------------------------------
