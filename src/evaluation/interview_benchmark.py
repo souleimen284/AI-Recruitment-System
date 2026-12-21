@@ -122,8 +122,10 @@ PERSONAS: list[Persona] = [
     ),
     Persona(
         "average", "Hedi Bouzid", "Average generalist", 50, (32, 66), None, True,
-        "An average developer who gives generic, textbook answers with few personal examples. "
-        "Not wrong, but shallow; when pushed, gives one modest example.",
+        "An average developer who has used these tools only lightly. Describes the basic steps in "
+        "generic, textbook terms ('I read the docs and followed a tutorial'); has no numbers, no "
+        "trade-offs and no war stories. When pushed for specifics, stays general or gives one small, "
+        "unremarkable example. Does not know advanced topics (query tuning, cache invalidation, CI design).",
         _cv("Hedi Bouzid", "Software developer, 3 years, mostly PHP then some Python.",
             ["PHP", "Python", "MySQL", "Git", "Docker"],
             [("Web Developer", "Small agency", 24, "PHP websites"),
@@ -156,8 +158,9 @@ PERSONAS: list[Persona] = [
     ),
     Persona(
         "weak", "Karim Toumi", "Weak", 15, (0, 35), True, False,
-        "A weak candidate: very short answers (a few words), often wrong ('I don't know', 'SQL is Python', "
-        "'Docker is for Windows'). Not rude, just unprepared.",
+        "A weak candidate with no backend experience: very short answers (a few words), often wrong "
+        "('I don't know', 'SQL is a kind of Python', 'Docker is for Windows'). Has never written an API "
+        "or a test and does not know FastAPI, pytest or Docker details. Not rude, just unprepared.",
         _cv("Karim Toumi", "Looking for a first job in IT.",
             ["Microsoft Office", "Python (basics)"],
             [("Sales assistant", "Retail shop", 18, "Customer service")]),
@@ -177,17 +180,25 @@ PERSONAS: list[Persona] = [
 ]
 QUICK = ["expert", "solid_mid", "average", "bluffer", "evasive", "weak"]
 MAX_TURNS = 24  # safety stop for a conversation that never ends
+RATE_LIMIT_WAIT = 180.0  # seconds a test run may wait when the provider is rate-limiting
 
 SIMULATOR_SYSTEM = """You are role-playing a job candidate in a spoken job interview, to test an AI interviewer.
 Stay fully in character. Never say you are an AI, a simulation or role-playing.
 
 YOUR CHARACTER: {name}
+YOUR REAL LEVEL FOR THIS JOB: {level}/100
 HOW YOU BEHAVE: {behaviour}
 YOUR CV: {cv}
 THE JOB: {job}
 
-Answer the interviewer's latest message as spoken words: 1 to 5 sentences, no lists, no markdown.
-Speak {language_name}."""
+KNOWLEDGE LIMIT, the most important rule: you know only what this character knows. You are a strong
+AI, but the character may not be: when the character would not know something, say so, stay vague,
+or get it wrong the way this character would, even if you know the right answer. Never show more
+expertise than the level above. Do not invent impressive details a character of this level would
+not have.
+
+Answer the interviewer's latest message as a real person speaking: 1 to 5 sentences, not perfectly
+structured, no lists, no markdown. Speak {language_name}."""
 
 
 class CountingClient:
@@ -217,6 +228,7 @@ def simulate_answer(client: Any, model: str, persona: Persona, transcript: list[
     system = SIMULATOR_SYSTEM.format(
         name=persona.name,
         behaviour=persona.behaviour,
+        level=persona.level,
         cv=json.dumps(persona.cv, ensure_ascii=False),
         job=f"{JOB['title']}: {JOB['description']}",
         language_name="French" if persona.language == "fr" else "English",
@@ -397,6 +409,25 @@ def run_benchmark(
 ) -> dict[str, Any]:
     client = client or groq_client
     chosen = [p for p in PERSONAS if not persona_ids or p.id in persona_ids]
+    # A test makes many calls in a row; on the free plan Groq then asks to wait over a minute.
+    # Wait up to RATE_LIMIT_WAIT seconds instead of failing (and losing) the interview.
+    previous_wait = getattr(client, "max_rate_limit_wait", None)
+    if previous_wait is not None:
+        client.max_rate_limit_wait = max(previous_wait, RATE_LIMIT_WAIT)
+    try:
+        return _run(chosen, repeats, client, model, progress)
+    finally:
+        if previous_wait is not None:
+            client.max_rate_limit_wait = previous_wait
+
+
+def _run(
+    chosen: list[Persona],
+    repeats: int,
+    client: Any,
+    model: str,
+    progress: Callable[[int, int, str], None] | None,
+) -> dict[str, Any]:
     total = len(chosen) * repeats
     runs: list[dict[str, Any]] = []
     started = datetime.now(timezone.utc)

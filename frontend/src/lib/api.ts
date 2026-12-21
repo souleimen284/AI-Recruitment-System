@@ -270,14 +270,14 @@ export const api = {
   uploadCv: (jobId: number, file: File) => {
     const form = new FormData();
     form.append("files", file);
-    return request<{ duplicate: boolean; name: string | null; passed_filter: boolean }[]>(
+    return request<{ duplicate: boolean; duplicate_reason?: string | null; name: string | null; passed_filter: boolean }[]>(
       `/jobs/${jobId}/candidates/upload`,
       { method: "POST", body: form },
     );
   },
   samples: () => request<{ jobs: SampleJob[]; cvs: { file: string; bytes: number }[] }>("/samples"),
   uploadSampleCv: (jobId: number, file: string) =>
-    request<{ duplicate: boolean; name: string | null; passed_filter: boolean }>(
+    request<{ duplicate: boolean; duplicate_reason?: string | null; name: string | null; passed_filter: boolean }>(
       `/jobs/${jobId}/samples/${encodeURIComponent(file)}`,
       { method: "POST" },
     ),

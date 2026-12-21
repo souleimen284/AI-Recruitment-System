@@ -117,3 +117,35 @@ def test_api_refuses_a_second_run_and_without_ai(monkeypatch):
         no_ai = type("NoAI", (), {"available": False})()
         monkeypatch.setattr(common, "groq_client", no_ai)
         assert client.post("/evaluation/interviewer", json={}).status_code == 503
+
+
+def test_a_run_waits_longer_on_rate_limits_then_restores_the_setting():
+    llm = ScriptedLLM()
+    llm.max_rate_limit_wait = 60.0
+    seen = []
+    original = bench._run
+
+    def spy(*args, **kwargs):
+        seen.append(llm.max_rate_limit_wait)
+        return original(*args, **kwargs)
+
+    bench._run, saved = spy, bench._run
+    try:
+        bench.run_benchmark(["expert"], client=llm, model="test-model")
+    finally:
+        bench._run = saved
+    assert seen == [bench.RATE_LIMIT_WAIT] and llm.max_rate_limit_wait == 60.0
+
+
+def test_simulator_is_told_its_level_and_knowledge_limit():
+    llm = ScriptedLLM()
+    seen = {}
+    real = llm.create
+
+    def capture(**kwargs):
+        seen.setdefault("system", kwargs["messages"][0]["content"])
+        return real(**kwargs)
+
+    llm.chat.completions.create = capture
+    bench.simulate_answer(llm, "m", persona("weak"), [{"role": "assistant", "content": "What is FastAPI?"}])
+    assert "YOUR REAL LEVEL FOR THIS JOB: 15/100" in seen["system"] and "KNOWLEDGE LIMIT" in seen["system"]

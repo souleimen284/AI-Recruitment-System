@@ -14,7 +14,7 @@ export default function JobsPage() {
   const [formOpen, setFormOpen] = useState(false);
 
   const open = (id: number) => { setJobId(id); navigate("/candidates"); };
-  const existingTitles = new Set((jobs.data ?? []).map((j) => j.title.trim().toLowerCase()));
+  const jobByTitle = new Map((jobs.data ?? []).map((j) => [sameName(j.title), j.job_id]));
 
   return (
     <>
@@ -65,7 +65,7 @@ export default function JobsPage() {
         <Section title="Sample jobs" aside={<span className="text-[13px] text-ink-faint">Fictional, for testing. {samples.data.cvs.length} sample CVs come with them.</span>}>
           <div className="grid sm:grid-cols-2 gap-x-8 border-t border-rule">
             {samples.data.jobs.map((sample) => (
-              <SampleRow key={sample.key} sample={sample} exists={existingTitles.has(sample.title.trim().toLowerCase())} onCreated={open} />
+              <SampleRow key={sample.key} sample={sample} existingId={jobByTitle.get(sameName(sample.title))} onOpen={open} />
             ))}
           </div>
         </Section>
@@ -74,7 +74,7 @@ export default function JobsPage() {
   );
 }
 
-function SampleRow({ sample, exists, onCreated }: { sample: SampleJob; exists: boolean; onCreated: (id: number) => void }) {
+function SampleRow({ sample, existingId, onOpen }: { sample: SampleJob; existingId?: number; onOpen: (id: number) => void }) {
   const queryClient = useQueryClient();
   const create = useMutation({
     mutationFn: () =>
@@ -84,7 +84,7 @@ function SampleRow({ sample, exists, onCreated }: { sample: SampleJob; exists: b
         requirements: { required_skills: sample.required_skills },
         pass_threshold: sample.pass_threshold,
       }),
-    onSuccess: async (job) => { await queryClient.invalidateQueries({ queryKey: ["jobs"] }); onCreated(job.job_id); },
+    onSuccess: async (job) => { await queryClient.invalidateQueries({ queryKey: ["jobs"] }); onOpen(job.job_id); },
   });
   return (
     <div className="border-b border-rule py-3.5 flex items-start gap-4">
@@ -93,15 +93,20 @@ function SampleRow({ sample, exists, onCreated }: { sample: SampleJob; exists: b
         <p className="text-[13.5px] text-ink-soft line-clamp-2">{sample.description}</p>
         <ErrorNote error={create.error} />
       </div>
-      <Button variant="quiet" disabled={create.isPending} onClick={() => create.mutate()} className="shrink-0">
-        {create.isPending ? "Creating…" : exists ? "Create again" : "Use this job"}
-      </Button>
+      {existingId ? (
+        <Button variant="quiet" onClick={() => onOpen(existingId)} className="shrink-0">Open</Button>
+      ) : (
+        <Button variant="quiet" disabled={create.isPending} onClick={() => create.mutate()} className="shrink-0">
+          {create.isPending ? "Creating…" : "Use this job"}
+        </Button>
+      )}
     </div>
   );
 }
 
 function JobForm({ onDone, onCancel }: { onDone: (id: number) => void; onCancel: () => void }) {
   const queryClient = useQueryClient();
+  const jobs = useQuery({ queryKey: ["jobs"], queryFn: api.jobs });
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [skills, setSkills] = useState("");
@@ -117,6 +122,7 @@ function JobForm({ onDone, onCancel }: { onDone: (id: number) => void; onCancel:
     onSuccess: async (job) => { await queryClient.invalidateQueries({ queryKey: ["jobs"] }); onDone(job.job_id); },
   });
   const field = "w-full rounded-md border border-rule-strong bg-paper px-3 py-2 focus:border-door outline-none";
+  const clash = title.trim() ? (jobs.data ?? []).find((j) => sameName(j.title) === sameName(title)) : undefined;
   return (
     <form
       onSubmit={(e) => { e.preventDefault(); create.mutate(); }}
@@ -125,7 +131,20 @@ function JobForm({ onDone, onCancel }: { onDone: (id: number) => void; onCancel:
       <h2 className="text-[18px] font-bold">New job</h2>
       <label className="grid gap-1.5">
         <span className="text-[14px] font-medium">Title</span>
-        <input required value={title} onChange={(e) => setTitle(e.target.value)} className={field} placeholder="Senior Python Backend Developer" />
+        <input
+          required
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          aria-invalid={!!clash}
+          aria-describedby={clash ? "title-clash" : undefined}
+          className={cx(field, clash && "border-brick focus:border-brick")}
+          placeholder="Senior Python Backend Developer"
+        />
+        {clash && (
+          <span id="title-clash" role="alert" className="text-[13px] text-brick font-medium">
+            A job named “{clash.title}” already exists. Choose a different name, for example by adding the team or location.
+          </span>
+        )}
       </label>
       <label className="grid gap-1.5">
         <span className="text-[14px] font-medium">Description</span>
@@ -143,9 +162,14 @@ function JobForm({ onDone, onCancel }: { onDone: (id: number) => void; onCancel:
       </label>
       <ErrorNote error={create.error} />
       <div className="flex gap-2">
-        <Button variant="primary" type="submit" disabled={create.isPending}>{create.isPending ? "Creating…" : "Create job"}</Button>
+        <Button variant="primary" type="submit" disabled={create.isPending || !!clash}>{create.isPending ? "Creating…" : "Create job"}</Button>
         <Button type="button" variant="quiet" onClick={onCancel}>Cancel</Button>
       </div>
     </form>
   );
+}
+
+/** Job names are compared ignoring case, accents and extra spaces, like the server does. */
+function sameName(title: string): string {
+  return title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 }

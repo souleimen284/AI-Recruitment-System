@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, FileUp, FolderOpen } from "lucide-react";
+import { Download, FileUp, FolderOpen, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import JobSelect from "../components/JobSelect";
@@ -46,12 +46,21 @@ export default function CandidatesPage() {
     }
     return ranks;
   }, [ranked]);
+  const [query, setQuery] = useState("");
+  const searched = useMemo(() => {
+    const words = fold(query).split(" ").filter(Boolean);
+    if (!words.length) return ranked;
+    return ranked.filter((c) => {
+      const text = fold(`${c.name ?? ""} ${c.filename}`);
+      return words.every((w) => text.includes(w));
+    });
+  }, [ranked, query]);
   const counts = useMemo(() => {
     const result = new Map<StageKey, number>();
-    for (const c of ranked) result.set(stageKey(c), (result.get(stageKey(c)) ?? 0) + 1);
+    for (const c of searched) result.set(stageKey(c), (result.get(stageKey(c)) ?? 0) + 1);
     return result;
-  }, [ranked]);
-  const shown = stage ? ranked.filter((c) => stageKey(c) === stage) : ranked;
+  }, [searched]);
+  const shown = stage ? searched.filter((c) => stageKey(c) === stage) : searched;
 
   if (jobs.data && !jobs.data.length) {
     return (
@@ -86,8 +95,20 @@ export default function CandidatesPage() {
 
       {total > 0 && (
         <>
-          <div className="mt-6 mb-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by stage">
-            <FilterChip active={!stage} onClick={() => setStage(null)} label="All" count={total} />
+          <div className="mt-6 mb-3 flex flex-wrap items-center gap-1.5">
+            <label className="relative mr-2">
+              <Search size={15} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-faint" aria-hidden />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search by name"
+                aria-label="Search candidates by name"
+                className="h-8 w-56 rounded-full border border-rule-strong bg-paper pl-8 pr-3 text-[14px] outline-none focus:border-door"
+              />
+            </label>
+            <div className="contents" role="group" aria-label="Filter by stage">
+            <FilterChip active={!stage} onClick={() => setStage(null)} label="All" count={searched.length} />
             {STAGE_FILTERS.map((s) => {
               const n = counts.get(s.key) ?? 0;
               if (!n && stage !== s.key) return null;
@@ -102,10 +123,14 @@ export default function CandidatesPage() {
                 />
               );
             })}
+            </div>
             <Button variant="quiet" className="ml-auto h-8" icon={<Download size={15} />} onClick={() => downloadCsv(job?.title ?? "all jobs", shown)}>
               CSV
             </Button>
           </div>
+          {!shown.length ? (
+            <p className="text-ink-soft py-6 border-t border-rule-strong">{query ? `No candidate matches “${query}”${stage ? " at this stage" : ""}.` : "No candidates at this stage."}</p>
+          ) : (
           <Ledger
             candidates={shown}
             showJob={allJobs}
@@ -114,10 +139,16 @@ export default function CandidatesPage() {
             selectedId={file.openId}
             onOpen={file.open}
           />
+          )}
         </>
       )}
     </>
   );
+}
+
+/** Lower case without accents, so "sami" finds "Sâmi". */
+function fold(text: string): string {
+  return text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 function downloadCsv(title: string, candidates: Candidate[]) {
@@ -167,7 +198,8 @@ function PassMark({ jobId, value }: { jobId: number; value: number }) {
   );
 }
 
-const ACCEPT = ".pdf,.docx,.txt";
+const ACCEPT = ".pdf,.docx";
+type UploadResult = { duplicate: boolean; duplicate_reason?: string | null; passed_filter: boolean };
 
 function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolean }) {
   const queryClient = useQueryClient();
@@ -176,17 +208,20 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
 
-  async function run(label: string, tasks: (() => Promise<{ duplicate: boolean; passed_filter: boolean }[]>)[]) {
+  async function run(label: string, tasks: (() => Promise<UploadResult[]>)[]) {
     setError(null);
     setSummary(null);
+    setRefused([]);
     let added = 0, passed = 0, duplicates = 0, failed = 0;
+    const reasons: string[] = [];
     setProgress({ done: 0, total: tasks.length, label });
     for (let i = 0; i < tasks.length; i++) {
       try {
         for (const result of await tasks[i]()) {
-          if (result.duplicate) duplicates++;
+          if (result.duplicate) { duplicates++; if (result.duplicate_reason) reasons.push(result.duplicate_reason); }
           else { added++; if (result.passed_filter) passed++; }
         }
       } catch (e) {
@@ -199,14 +234,15 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
     queryClient.invalidateQueries({ queryKey: ["mailbox"] });
     setProgress(null);
     const parts = [`${added} added`, `${passed} invited to interview`];
-    if (duplicates) parts.push(`${duplicates} already here`);
+    if (duplicates) parts.push(`${duplicates} not added (already applied)`);
     if (failed) parts.push(`${failed} could not be read`);
     setSummary(parts.join(", ") + ".");
+    setRefused([...new Set(reasons)]);
   }
 
   const uploadFiles = (files: FileList | File[]) => {
-    const list = [...files].filter((f) => /\.(pdf|docx|txt)$/i.test(f.name));
-    if (!list.length) { setError(new Error("Only PDF, DOCX and TXT files can be screened.")); return; }
+    const list = [...files].filter((f) => /\.(pdf|docx)$/i.test(f.name));
+    if (!list.length) { setError(new Error("Only PDF and DOCX files can be screened.")); return; }
     run("Screening CVs", list.map((file) => () => api.uploadCv(jobId, file)));
   };
   const uploadSamples = () => {
@@ -245,7 +281,7 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
         <div className="flex flex-col items-center text-center gap-4">
           <div>
             <p className="font-medium text-[17px]">Drop CVs here to screen them</p>
-            <p className="text-[13.5px] text-ink-soft">PDF, DOCX or TXT. Candidates at or above the pass mark get an interview invitation in the inbox.</p>
+            <p className="text-[13.5px] text-ink-soft">PDF or DOCX. Candidates at or above the pass mark get an interview invitation in the inbox.</p>
           </div>
           <div className="flex gap-2 flex-wrap justify-center">
             <Button variant="primary" icon={<FileUp size={16} />} onClick={() => input.current?.click()}>Choose files</Button>
@@ -256,6 +292,11 @@ function Intake({ jobId, hasCandidates }: { jobId: number; hasCandidates: boolea
         </div>
       )}
       {summary && !busy && <p className="text-[14px] text-olive mt-3" aria-live="polite">{summary}</p>}
+      {!!refused.length && !busy && (
+        <ul className="mt-1 grid gap-0.5 text-[13.5px] text-amber">
+          {refused.map((r) => <li key={r}>{r}</li>)}
+        </ul>
+      )}
       <ErrorNote error={error} />
     </div>
   );
