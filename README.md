@@ -407,7 +407,16 @@ so a confident bluffer making technical errors ("Redis as a relational store") s
 the expert's 82. The scoring rules now check technical correctness first (a clear error about a core
 technology caps an answer at 3/10), say that confidence and buzzwords are not evidence, define what
 separates a textbook answer (5-6) from first-hand experience (7-8) and expert depth (9-10), and ask
-probing follow-ups on doubtful claims. Run the test again to measure the effect.
+probing follow-ups on doubtful claims.
+
+Second run (after that fix): the bluffer dropped from 78 to 52, the average candidate from 80 to 54
+(now in range), scores spread from 75 (expert) down to 34 (weak, correctly stopped early), and all
+interviews completed. 4 of 6 candidates were in range (3 before). New finding: the evasive candidate
+scored 58, above the average one, because answers that only say what "we" did ("kind of", "a rough
+idea") were treated as textbook answers, and generic teamwork or motivation answers scored 6-7. The
+rules now cap evasive answers at 4, cap behavioral answers without a lived situation at 5, and score
+3 or lower when a candidate stays vague after being asked directly for specifics. Run the test again
+to measure this third version.
 
 Run it from **Insights > How good is the AI interviewer?** (quick: 6 candidates, full: 12, each
 interviewed 1-3 times; it runs in the background and shows progress), or from a terminal:

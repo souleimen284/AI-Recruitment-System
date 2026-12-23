@@ -196,3 +196,15 @@ def test_simulator_uses_its_own_model_and_falls_back(monkeypatch):
     models.clear()
     bench.simulate_answer(llm, "main-model", persona("expert"), [{"role": "assistant", "content": "Hi?"}])
     assert models == ["main-model"]  # remembered: no second try on the missing model
+
+
+def test_scoring_rules_cover_what_the_interviewer_test_found():
+    """Rules added after the interviewer test: bluffing, vagueness and generic behavioral answers."""
+    from src.chatbot import prompts
+
+    rules = prompts.ANSWER_EVALUATION_SYSTEM_PROMPT if hasattr(prompts, "ANSWER_EVALUATION_SYSTEM_PROMPT") else ""
+    rules = rules or next(v for k, v in vars(prompts).items() if isinstance(v, str) and "interview evaluator" in v)
+    assert "caps the" in rules and "score at 3" in rules  # technical errors (run 1: bluffer scored 78)
+    assert "Evasive answers score at most 4" in rules  # run 2: evasive candidate scored 58
+    assert "score at most 5" in rules  # generic behavioral answers
+    assert "score 3 or lower" in rules  # vague even when asked directly for specifics
