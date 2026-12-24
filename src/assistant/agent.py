@@ -71,6 +71,11 @@ REFUSAL = (
 LINK = re.compile(r"\[([^\]]+)\]\(#c/(\d+)\)")
 
 
+def _is_bad_tool_call(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return getattr(exc, "status_code", None) == 400 and ("tool call validation" in text or "tool_use_failed" in text)
+
+
 def is_protected_query(text: str) -> bool:
     return bool(PROTECTED.search(text or ""))
 
@@ -140,7 +145,17 @@ class RecruiterAssistant:
         else:
             kwargs["tools"] = tool_schemas()
             kwargs["tool_choice"] = "auto"
-        response = self.client.chat.completions.create(**kwargs)
+        try:
+            response = self.client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            # Groq rejects a tool call whose arguments break the schema (HTTP 400 tool_use_failed).
+            # Tell the model what went wrong and let it try once more.
+            if not _is_bad_tool_call(exc):
+                raise
+            kwargs["messages"] = kwargs["messages"] + [{"role": "system", "content": (
+                "Your last tool call was rejected: " + str(exc)[:300] + " Call the tool again with valid arguments, "
+                "and leave out optional arguments you don't need.")}]
+            response = self.client.chat.completions.create(**kwargs)
         message = response.choices[0].message
         calls = list(getattr(message, "tool_calls", None) or []) if not out_of_budget else []
         if calls:

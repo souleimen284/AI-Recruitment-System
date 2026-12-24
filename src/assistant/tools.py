@@ -315,10 +315,26 @@ TOOLS: dict[str, dict[str, Any]] = {
 }
 
 
+def _nullable(parameters: dict[str, Any]) -> dict[str, Any]:
+    """Optional arguments also accept null: models often send job_id: null to mean "all jobs",
+    and Groq rejects a tool call whose arguments don't match the schema exactly."""
+    required = set(parameters.get("required", []))
+    properties = {}
+    for key, prop in parameters.get("properties", {}).items():
+        prop = dict(prop)
+        if key not in required and isinstance(prop.get("type"), str):
+            prop["type"] = [prop["type"], "null"]
+            if "enum" in prop:
+                prop["enum"] = [*prop["enum"], None]
+        properties[key] = prop
+    return {**parameters, "properties": properties}
+
+
 def tool_schemas() -> list[dict[str, Any]]:
     """OpenAI-style function definitions for the chat API."""
     return [
-        {"type": "function", "function": {"name": name, "description": spec["description"], "parameters": spec["parameters"]}}
+        {"type": "function", "function": {"name": name, "description": spec["description"],
+                                          "parameters": _nullable(spec["parameters"])}}
         for name, spec in TOOLS.items()
     ]
 
@@ -329,7 +345,7 @@ def run_tool(db: Session, name: str, arguments: dict[str, Any]) -> dict[str, Any
     if spec is None:
         return {"error": f"Unknown tool {name}."}
     allowed = set(spec["parameters"].get("properties", {}))
-    args = {k: v for k, v in (arguments or {}).items() if k in allowed}
+    args = {k: v for k, v in (arguments or {}).items() if k in allowed and v is not None}
     try:
         fn: Callable[..., dict[str, Any]] = spec["fn"]
         return fn(db, **args)

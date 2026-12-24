@@ -206,3 +206,36 @@ def test_mcp_server_exposes_the_same_read_only_tools():
     payload = json.loads(mcp_server.get_candidate(strong))
     assert payload["notice"] == NOTICE and payload["result"]["name"] == "Leila Mansour"
     assert "leila@example.com" not in json.dumps(payload)
+
+
+def test_optional_tool_arguments_accept_null():
+    from src.assistant.tools import tool_schemas
+
+    schemas = {s["function"]["name"]: s["function"]["parameters"] for s in tool_schemas()}
+    assert schemas["pending_decisions"]["properties"]["job_id"]["type"] == ["integer", "null"]
+    assert None in schemas["search_candidates"]["properties"]["stage"]["enum"]
+    assert schemas["get_candidate"]["properties"]["candidate_id"]["type"] == "integer"  # required stays strict
+    job_id, _, _ = make_job()
+    with SessionLocal() as db:
+        assert "error" not in run_tool(db, "pending_decisions", {"job_id": None})
+
+
+def test_a_rejected_tool_call_is_retried_once():
+    class ToolCallRejected(Exception):
+        status_code = 400
+
+    llm = ScriptedLLM([reply("Nobody is waiting.")])
+    real = llm.create
+    calls = {"n": 0}
+
+    def create(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ToolCallRejected("Tool call validation failed: parameters for tool pending_decisions did not match schema")
+        return real(**kwargs)
+
+    llm.chat.completions.create = create
+    with SessionLocal() as db:
+        answer = RecruiterAssistant(db, client=llm).ask("Who is waiting for my decision?")
+    assert answer["type"] == "answer" and answer["answer"] == "Nobody is waiting."
+    assert "rejected" in llm.requests[0]["messages"][-1]["content"]
