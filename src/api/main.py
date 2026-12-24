@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.api.assistant import router as assistant_router
 from src.api.benchmark import router as benchmark_router
 from src.api.fairness import router as fairness_router
 from src.api.common import (
@@ -756,6 +757,7 @@ def _get_interview_or_404(db: Session, session_id: str, candidate_id: int) -> In
 app.include_router(voice_router)
 app.include_router(benchmark_router)
 app.include_router(fairness_router)
+app.include_router(assistant_router)
 
 
 # --- Sample data (fictional jobs and CVs in samples/) -------------------------------------

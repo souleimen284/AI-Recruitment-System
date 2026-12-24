@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { BarChart3, Briefcase, ClipboardCheck, Inbox, Users } from "lucide-react";
+import { BarChart3, Briefcase, ClipboardCheck, Inbox, Sparkles, Users } from "lucide-react";
 import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 import CandidateFile from "./components/CandidateFile";
 import { cx } from "./components/ui";
 import { api } from "./lib/api";
+import AssistantPage from "./pages/AssistantPage";
 import CandidatesPage from "./pages/CandidatesPage";
 import DecisionsPage from "./pages/DecisionsPage";
 import InboxPage from "./pages/InboxPage";
@@ -22,6 +23,7 @@ export default function App() {
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/decisions" element={<DecisionsPage />} />
           <Route path="/insights" element={<InsightsPage />} />
+          <Route path="/assistant" element={<AssistantPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
@@ -42,6 +44,7 @@ function Rail() {
     { to: "/inbox", label: "Inbox", icon: Inbox, live },
     { to: "/decisions", label: "Decisions", icon: ClipboardCheck, toDecide },
     { to: "/insights", label: "Insights", icon: BarChart3 },
+    { to: "/assistant", label: "Assistant", icon: Sparkles },
   ];
   return (
     <aside className="md:sticky md:top-0 md:h-screen border-b md:border-b-0 md:border-r border-rule bg-paper flex md:flex-col">
