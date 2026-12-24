@@ -9,7 +9,7 @@ import numpy as np
 from openai import APIStatusError, RateLimitError
 from sentence_transformers import SentenceTransformer
 
-from src.config import EMBEDDING_MODEL, GROQ_MODEL, PASS_THRESHOLD
+from src.config import BLIND_SCREENING, EMBEDDING_MODEL, GROQ_MODEL, PASS_THRESHOLD
 from src.llm import compact_cv_for_llm, describe_llm_error
 
 logger = logging.getLogger(__name__)
@@ -54,14 +54,50 @@ Required JSON schema:
 """.strip()
 
 
+# Personal details that say nothing about ability but can reveal origin, gender or age.
+IDENTITY_FIELDS = {
+    "full_name", "name", "first_name", "last_name", "email", "phone", "address", "location", "city",
+    "date_of_birth", "birth_date", "age", "gender", "sex", "nationality", "marital_status",
+    "photo", "picture", "linkedin", "github", "website", "links",
+}
+
+
+def anonymize_cv(cv: dict[str, Any]) -> dict[str, Any]:
+    """Blind screening: the CV without identity details, for scoring only.
+
+    The fields above are dropped, and the name, e-mail and phone are blanked out of the raw text
+    (used for the similarity score). Skills, experience, education and languages are kept.
+    """
+    blind = {key: value for key, value in cv.items() if key.lower() not in IDENTITY_FIELDS}
+    text = str(cv.get("raw_text") or "")
+    for key in ("full_name", "name", "email", "phone"):
+        value = str(cv.get(key) or "").strip()
+        if len(value) > 2:
+            text = re.sub(re.escape(value), "[hidden]", text, flags=re.IGNORECASE)
+    for part in str(cv.get("full_name") or "").split():
+        if len(part) > 2:
+            text = re.sub(rf"\b{re.escape(part)}\b", "[hidden]", text, flags=re.IGNORECASE)
+    if text:
+        blind["raw_text"] = text
+    return blind
+
+
 def score_candidate(
     cv: dict[str, Any],
     job_description: str | dict[str, Any],
     client: Any,
     threshold: float = DEFAULT_THRESHOLD,
     model: str = GROQ_MODEL,
+    blind: bool | None = None,
 ) -> dict[str, Any]:
-    """Score one structured CV with local semantic similarity plus LLM reasoning."""
+    """Score one structured CV with local semantic similarity plus LLM reasoning.
+
+    blind: hide identity details from the scoring (defaults to the BLIND_SCREENING setting).
+    The returned name is always the real one, so the recruiter still sees who it is.
+    """
+    real_name = cv.get("full_name") or cv.get("name")
+    if BLIND_SCREENING if blind is None else blind:
+        cv = anonymize_cv(cv)
     raw_text = str(cv.get("raw_text") or "")
     similarity_score = semantic_similarity_score(raw_text, _job_plain_text(job_description))
     llm_payload = llm_reasoning_score(
@@ -74,7 +110,7 @@ def score_candidate(
     weighted_score = round((0.4 * similarity_score) + (0.6 * llm_score), 2)
     return {
         "candidate_id": cv.get("candidate_id") or cv.get("id"),
-        "name": cv.get("full_name") or cv.get("name"),
+        "name": real_name,
         "similarity_score": similarity_score,
         "llm_score": llm_score,
         "weighted_score": weighted_score,

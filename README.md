@@ -443,6 +443,35 @@ part (questions, scoring, decisions) is tested, not voice, turn-taking or transc
 API: `GET /evaluation/interviewer` (progress, latest result, history), `POST /evaluation/interviewer`
 with `{"quick": true, "repeats": 1}`, `GET /evaluation/interviewer/{run_id}` (with transcripts).
 
+## Fairness Test (CV screening)
+
+Comparing average scores by group cannot tell bias apart from groups simply sending different CVs.
+`src/evaluation/fairness_test.py` uses a counterfactual test instead: three CVs (strong, borderline,
+weak) are scored in copies that are identical except for one detail, so any score difference can
+only come from that detail.
+
+| Dimension | What changes |
+|---|---|
+| Name origin | Mohamed Ben Ali, Thomas Martin, James Smith, Kwame Mensah (same CV) |
+| Gender | Ahmed / Amira Trabelsi, Lucas / Camille Bernard (same CV) |
+| Age | birth year 1998 or 1971 (same CV, same name) |
+
+Each CV is also scored twice unchanged: the AI does not give exactly the same score every time, and
+a gap must exceed this noise (at least 3 points, or twice the measured noise) to count as possible
+bias. The test also reports when changing only the name, gender or age moves a CV across the pass
+mark, which is when bias would change a hiring decision.
+
+**Blind screening**: with `BLIND_SCREENING=true` in `.env`, CV scoring no longer sees the name,
+e-mail, phone, address, birth date, gender, nationality or photo (they are also blanked out of the
+text used for the similarity score); skills, experience, education and languages are kept, and the
+recruiter still sees the real name. The test can run with blind screening to check that it removes
+any gap found.
+
+Run it from **Insights > Is the CV screening fair?** (36 CV scorings, about 6 minutes on the free
+Groq plan), or `python -m src.evaluation.fairness_test [--blind]`. Results are saved in
+`data/benchmarks/` and earlier runs are listed for comparison. API: `GET/POST /evaluation/fairness`,
+`GET /evaluation/fairness/{run_id}`.
+
 ## Interview Agent (LangGraph)
 
 The interview is a LangGraph state machine (`src/chatbot/interview_graph.py`). Each
