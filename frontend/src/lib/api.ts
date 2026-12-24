@@ -306,6 +306,8 @@ export const api = {
   candidates: (jobId: number) => request<Candidate[]>(`/jobs/${jobId}/candidates`),
   allCandidates: () => request<Candidate[]>("/candidates"),
   candidate: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}`),
+  cvInfo: (candidateId: number) =>
+    request<{ filename: string; file_available: boolean; kind: string | null; text: string }>(`/candidates/${candidateId}/cv/info`),
   uploadCv: (jobId: number, file: File) => {
     const form = new FormData();
     form.append("files", file);
