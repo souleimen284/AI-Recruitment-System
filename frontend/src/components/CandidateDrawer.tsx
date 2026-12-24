@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Mail, Phone, X } from "lucide-react";
+import { Download, ExternalLink, Mail, Phone, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer } from "recharts";
 import { api, type Candidate, type InterviewReport, type Job } from "../lib/api";
@@ -7,7 +7,7 @@ import { initials, isArabic, RECOMMENDATION_TONE, score, stageOf, when } from ".
 import DecisionPanel from "./DecisionPanel";
 import { Chip, cx, ScoreRule } from "./ui";
 
-type Tab = "overview" | "interview" | "integrity";
+type Tab = "overview" | "cv" | "interview" | "integrity";
 
 export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { candidate: Candidate; job: Job; rank: number | null; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
@@ -25,6 +25,7 @@ export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { 
   const hasInterview = !!c.interview_messages.length || !!c.interview_report;
   const tabs: { key: Tab; label: string; show: boolean }[] = [
     { key: "overview", label: "CV and scores", show: true },
+    { key: "cv", label: "CV file", show: true },
     { key: "interview", label: "Interview", show: hasInterview },
     { key: "integrity", label: "Recording and integrity", show: c.interview_via_invitation },
   ];
@@ -71,11 +72,51 @@ export default function CandidateDrawer({ candidate: c, job, rank, onClose }: { 
         <div className="px-6 py-6">
           <DecisionPanel candidate={c} />
           {tab === "overview" && <Overview c={c} job={job} />}
+          {tab === "cv" && <CvFile c={c} />}
           {tab === "interview" && <Interview c={c} />}
           {tab === "integrity" && <Integrity c={c} />}
         </div>
       </div>
     </div>
+  );
+}
+
+/** The CV as the candidate sent it: the PDF itself, or the text read from a Word file. */
+function CvFile({ c }: { c: Candidate }) {
+  const info = useQuery({ queryKey: ["cv-info", c.candidate_id], queryFn: () => api.cvInfo(c.candidate_id) });
+  if (info.isLoading) return <p className="text-ink-soft">Loading the CV…</p>;
+  if (info.isError || !info.data) return <p className="text-brick">The CV could not be loaded.</p>;
+  const { file_available, kind, filename, text } = info.data;
+  const url = `/candidates/${c.candidate_id}/cv`;
+  return (
+    <Block title={filename}>
+      {file_available ? (
+        <div className="flex flex-wrap gap-2 mb-3">
+          {kind === "pdf" && (
+            <a href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-md px-3.5 h-9 text-[14px] font-medium border border-rule-strong bg-paper hover:border-door hover:text-door">
+              <ExternalLink size={15} aria-hidden /> Open in a new tab
+            </a>
+          )}
+          <a href={`${url}?download=true`} className="inline-flex items-center gap-2 rounded-md px-3.5 h-9 text-[14px] font-medium border border-rule-strong bg-paper hover:border-door hover:text-door">
+            <Download size={15} aria-hidden /> Download
+          </a>
+        </div>
+      ) : (
+        <p className="mb-3 rounded-md bg-amber-tint text-amber px-3 py-2 text-[13.5px]">
+          The original file is no longer on disk. Below is the text the system read from it.
+        </p>
+      )}
+      {file_available && kind === "pdf" ? (
+        <iframe title={`CV of ${c.name ?? "the candidate"}`} src={`${url}#view=FitH`} className="w-full h-[78vh] rounded-md border border-rule bg-paper" />
+      ) : (
+        <>
+          {file_available && <p className="text-[13.5px] text-ink-soft mb-2">Browsers can't show Word files, so here is the text read from it. Download it to see the original layout.</p>}
+          <div className="rounded-md border border-rule bg-paper px-6 py-5 text-[14px] leading-relaxed whitespace-pre-wrap max-h-[78vh] overflow-y-auto" dir="auto">
+            {text || "No text could be read from this file."}
+          </div>
+        </>
+      )}
+    </Block>
   );
 }
 

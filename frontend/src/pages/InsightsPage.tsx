@@ -11,6 +11,7 @@ import JobSelect from "../components/JobSelect";
 import { useCandidateFile } from "../lib/candidateFile";
 import FinalChoice from "../components/FinalChoice";
 import InterviewerTest from "../components/InterviewerTest";
+import FairnessTest from "../components/FairnessTest";
 import { AcceptedVsOthers, CvVersusInterview, JobsCompared } from "../components/InsightCharts";
 
 export default function InsightsPage() {
@@ -100,6 +101,7 @@ export default function InsightsPage() {
 
       <FilterQuality />
       <InterviewerTest />
+      <FairnessTest />
     </>
   );
 }

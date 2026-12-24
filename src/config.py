@@ -103,6 +103,11 @@ VENDOR_DIR = Path(_env("VENDOR_DIR", "./data/vendor"))
 RECORDINGS_DIR = Path(_env("RECORDINGS_DIR", "./data/recordings"))
 # Saved results of the interviewer test (simulated candidates).
 BENCHMARK_DIR = Path(_env("BENCHMARK_DIR", "./data/benchmarks"))
+# Blind screening: hide name, e-mail, phone, birth date, gender, photo... from CV scoring.
+BLIND_SCREENING = _env("BLIND_SCREENING", "false").strip().lower() in {"1", "true", "yes", "on"}
+# Model that plays the simulated candidates. A different Groq model has its own free allowance,
+# so the test takes about half as much from the interviewer's model. Empty: use GROQ_MODEL.
+BENCHMARK_SIMULATOR_MODEL = _env("BENCHMARK_SIMULATOR_MODEL", "openai/gpt-oss-20b")
 MAX_RECORDING_MB = _env_float("MAX_RECORDING_MB", 600.0)
 
 CORS_ORIGINS = [

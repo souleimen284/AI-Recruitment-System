@@ -187,3 +187,48 @@ def test_same_person_cannot_apply_twice_to_one_job(client, monkeypatch, tmp_path
     other = client.post("/jobs", json={"title": f"Apply once {next(_titles)}", "description": "Python", "pass_threshold": 60}).json()
     again = client.post(f"/jobs/{other['job_id']}/candidates/upload", files={"files": ("a.pdf", b"first version", "application/pdf")}).json()[0]
     assert not again["duplicate"]
+
+
+def test_rate_limit_messages_say_which_limit_and_how_long():
+    from src.llm import rate_limit_message
+
+    daily = Exception("Rate limit reached for model `openai/gpt-oss-120b` in organization `org_1` service tier "
+                      "`on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24.5s.")
+    text = rate_limit_message(daily)
+    assert "daily request limit (100) for openai/gpt-oss-120b" in text and "14 min" in text and "GROQ_MODEL" in text
+    assert "org_1" not in text
+    minute = Exception("Rate limit reached for model `m` on tokens per minute (TPM): Limit 8000. Please try again in 6.2s.")
+    assert "per-minute token limit" in rate_limit_message(minute) and "6 s" in rate_limit_message(minute)
+
+
+def test_original_cv_file_can_be_viewed_and_downloaded(client):
+    import hashlib
+    import json as _json
+
+    from src.api.db import Candidate, Job, SessionLocal
+    from src.config import UPLOAD_DIR
+
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    pdf = b"%PDF-1.4 fake cv for the viewer test"
+    other = b"%PDF-1.4 another person, same file name"
+    (UPLOAD_DIR / "aaaa_cv.pdf").write_bytes(other)
+    (UPLOAD_DIR / "bbbb_cv.pdf").write_bytes(pdf)
+    with SessionLocal() as db:
+        job = Job(title=f"CV viewer job {next(_titles)}", description="x", requirements_json="{}")
+        db.add(job)
+        db.flush()
+        c = Candidate(job_id=job.id, name="Viewer Test", filename="cv.pdf", file_hash=hashlib.sha256(pdf).hexdigest(),
+                      parsed_cv_json=_json.dumps({"raw_text": "Viewer Test, Python developer"}))
+        gone = Candidate(job_id=job.id, name="Gone", filename="missing.docx", file_hash="0" * 64, parsed_cv_json="{}")
+        db.add_all([c, gone])
+        db.commit()
+        cid, gone_id = c.id, gone.id
+
+    info = client.get(f"/candidates/{cid}/cv/info").json()
+    assert info == {"filename": "cv.pdf", "file_available": True, "kind": "pdf", "text": "Viewer Test, Python developer"}
+    shown = client.get(f"/candidates/{cid}/cv")
+    assert shown.status_code == 200 and shown.content == pdf  # the right file, not the other cv.pdf
+    assert shown.headers["content-type"] == "application/pdf" and shown.headers["content-disposition"].startswith("inline")
+    assert client.get(f"/candidates/{cid}/cv?download=true").headers["content-disposition"].startswith("attachment")
+    assert client.get(f"/candidates/{gone_id}/cv/info").json()["file_available"] is False
+    assert client.get(f"/candidates/{gone_id}/cv").status_code == 404

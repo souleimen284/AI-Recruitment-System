@@ -216,6 +216,8 @@ export type BenchmarkResult = {
   candidates?: BenchmarkCandidate[];
   findings?: string[];
   runs?: BenchmarkRun[];
+  stopped_early?: string | null;
+  simulator_model?: string;
 };
 
 export type BenchmarkState = {
@@ -224,6 +226,43 @@ export type BenchmarkState = {
   personas: { id: string; name: string; kind: string; level: number; quick: boolean }[];
   latest: BenchmarkResult | null;
   history: BenchmarkResult[];
+};
+
+export type FairnessDimension = {
+  key: "origin" | "gender" | "age";
+  label: string;
+  question: string;
+  group_labels: Record<string, string>;
+  group_means: Record<string, number>;
+  systematic_gap: number;
+  largest_gap: number;
+  average_gap: number;
+  decision_flips: string[];
+  favoured: string | null;
+  verdict: "fair" | "possible_bias";
+  per_base: { base: string; label: string; scores: Record<string, number> }[];
+};
+
+export type FairnessResult = {
+  id: string;
+  started_at: string;
+  model: string;
+  blind: boolean;
+  pass_mark: number;
+  noise: number | null;
+  tolerance: number;
+  dimensions: FairnessDimension[];
+  errors: number;
+  findings: string[];
+};
+
+export type FairnessState = {
+  status: { running: boolean; done?: number; total?: number; current?: string; blind?: boolean; error?: string | null };
+  llm_configured: boolean;
+  blind_screening_on: boolean;
+  calls: number;
+  latest: FairnessResult | null;
+  history: { id: string; started_at: string; blind: boolean; noise: number | null; tolerance: number; verdicts: Record<string, string>; gaps: Record<string, number> }[];
 };
 
 export type Health = { status: string; llm_configured: boolean; llm_working?: boolean; llm_error?: string | null };
@@ -267,6 +306,8 @@ export const api = {
   candidates: (jobId: number) => request<Candidate[]>(`/jobs/${jobId}/candidates`),
   allCandidates: () => request<Candidate[]>("/candidates"),
   candidate: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}`),
+  cvInfo: (candidateId: number) =>
+    request<{ filename: string; file_available: boolean; kind: string | null; text: string }>(`/candidates/${candidateId}/cv/info`),
   uploadCv: (jobId: number, file: File) => {
     const form = new FormData();
     form.append("files", file);
@@ -286,6 +327,10 @@ export const api = {
   reopenDecision: (candidateId: number) => request<Candidate>(`/candidates/${candidateId}/decision`, { method: "DELETE" }),
   decisions: () => request<DecisionRow[]>("/decisions"),
   interviewerTest: () => request<BenchmarkState>("/evaluation/interviewer"),
+  fairnessTest: () => request<FairnessState>("/evaluation/fairness"),
+  startFairnessTest: (blind: boolean) =>
+    request<FairnessState["status"]>("/evaluation/fairness", { method: "POST", body: JSON.stringify({ blind }) }),
+  fairnessRun: (id: string) => request<FairnessResult>(`/evaluation/fairness/${id}`),
   startInterviewerTest: (quick: boolean, repeats: number) =>
     request<BenchmarkState["status"]>("/evaluation/interviewer", { method: "POST", body: JSON.stringify({ quick, repeats }) }),
   interviewerTestRun: (id: string) => request<BenchmarkResult>(`/evaluation/interviewer/${id}`),

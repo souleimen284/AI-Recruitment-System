@@ -16,7 +16,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.api.assistant import router as assistant_router
 from src.api.benchmark import router as benchmark_router
+from src.api.fairness import router as fairness_router
 from src.api.common import (
     _apply_interview_result,
     _clamp,
@@ -305,6 +307,51 @@ def list_candidates(job_id: int, db: Session = Depends(get_db)) -> list[Candidat
         .all()
     )
     return [_candidate_detail(db, candidate) for candidate in candidates]
+
+
+CV_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+def _cv_file(candidate: Candidate) -> Path | None:
+    """The uploaded CV on disk. Files are saved as <random>_<original name>; the content
+    hash tells apart two candidates who sent a file with the same name."""
+    if not candidate.filename or not UPLOAD_DIR.exists():
+        return None
+    suffix = f"_{candidate.filename}"
+    matches = [p for p in UPLOAD_DIR.iterdir() if p.is_file() and p.name.endswith(suffix)]
+    for path in matches:
+        if candidate.file_hash and hashlib.sha256(path.read_bytes()).hexdigest() == candidate.file_hash:
+            return path
+    return matches[0] if len(matches) == 1 and not candidate.file_hash else None
+
+
+@app.get("/candidates/{candidate_id}/cv/info")
+def candidate_cv_info(candidate_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Whether the original CV file can be shown, plus the text the parser read from it."""
+    candidate = _get_candidate_or_404(db, candidate_id)
+    path = _cv_file(candidate)
+    cv = _json_loads(candidate.parsed_cv_json, {})
+    return {
+        "filename": candidate.filename,
+        "file_available": path is not None,
+        "kind": Path(candidate.filename or "").suffix.lower().lstrip(".") or None,
+        "text": str(cv.get("raw_text") or ""),
+    }
+
+
+@app.get("/candidates/{candidate_id}/cv")
+def candidate_cv(candidate_id: int, download: bool = False, db: Session = Depends(get_db)) -> FileResponse:
+    """The original CV file: shown in the browser (PDF) or downloaded."""
+    candidate = _get_candidate_or_404(db, candidate_id)
+    path = _cv_file(candidate)
+    if path is None:
+        raise HTTPException(status_code=404, detail="The original CV file is no longer on disk.")
+    media_type = CV_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    disposition = "attachment" if download or media_type != "application/pdf" else "inline"
+    return FileResponse(path, media_type=media_type, filename=candidate.filename, content_disposition_type=disposition)
 
 
 @app.get("/candidates/{candidate_id}", response_model=CandidateDetail)
@@ -754,6 +801,8 @@ def _get_interview_or_404(db: Session, session_id: str, candidate_id: int) -> In
 # Registered last so /interview/{token} cannot shadow routes such as /interview/graph.
 app.include_router(voice_router)
 app.include_router(benchmark_router)
+app.include_router(fairness_router)
+app.include_router(assistant_router)
 
 
 # --- Sample data (fictional jobs and CVs in samples/) -------------------------------------

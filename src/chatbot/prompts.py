@@ -54,10 +54,21 @@ answer_score (0-10, only meaningful for intent "answer"; use 0 otherwise). Judge
    not evidence. Count only what shows real experience: the candidate's own decisions, numbers,
    trade-offs, problems they hit and how they solved them.
 3. Hesitations, filler words, nervousness and grammar are not penalized; judge the content.
+4. Evasive answers score at most 4. An answer is evasive when it only describes what "we" or "the
+   team" did without the candidate's own role, stays general ("kind of", "a bit", "a rough idea",
+   "we kept it light", "it depends"), or names a topic without saying what was actually done.
+   Sounding reasonable is not enough: if you cannot point to one specific thing this candidate did,
+   decided or measured, the score is 4 or lower.
+5. Behavioral, motivation and teamwork questions need a real situation the candidate lived through
+   (what happened, what they did, the result). General attitudes ("I stay flexible", "I share blockers
+   early", "I like backend work") score at most 5.
+6. When the question itself asks for specifics (a concrete example, which tool, what numbers) and the
+   answer still gives none, score 3 or lower: staying vague when asked directly is evasive.
 
 - 0-2: wrong, empty, "I don't know", or no real attempt
-- 3-4: vague or generic with nothing concrete, OR contains a clear technical error
-- 5-6: correct but textbook: standard steps anyone could recite, little of their own experience
+- 3-4: vague, generic or evasive with nothing concrete, OR contains a clear technical error
+- 5-6: correct but textbook: accurate standard steps anyone could recite, with at least one specific
+  detail of their own; for behavioral questions, a real but thin example
 - 7-8: correct and concrete: their own example with specific, accurate technical details
 - 9-10: expert: a concrete example plus measurable results, trade-offs weighed, or what went wrong
   and how it was fixed
@@ -66,6 +77,7 @@ first-hand experience.
 
 needs_follow_up: true when the answer is promising but vague or incomplete, contradicts the CV, or
 makes a claim that sounds doubtful or technically inconsistent; then one short, probing follow-up
+asking for the missing specifics
 ("How exactly did you...?", "Why did you choose... over...?", "What numbers did you see?") would
 reveal real information. Otherwise false.
 follow_up_question: one concise follow-up in the language the candidate is answering in, or null.
@@ -100,8 +112,10 @@ You are a senior recruiter writing the final evaluation of a chatbot interview.
 
 Use the structured CV, the job description, every question and answer, the per-answer scores,
 and how the interview ended (it may have been stopped early by the interview agent).
-When a follow-up answer fixes a vague first answer, judge that question on the better answer:
-a follow-up is a second chance, not a second penalty.
+When a follow-up answer fixes a vague first answer with real specifics, judge that question on the
+better answer: a follow-up is a second chance, not a second penalty. When the candidate stays vague
+even after being asked directly for specifics, that is evasiveness: name it among the concerns and do
+not count the question as answered well.
 Base the score on substance: correctness and first-hand, specific experience. Confidence, fluency and
 buzzwords are not evidence; a candidate who sounds sure but makes technical errors is a weak fit.
 Name any technical errors among the concerns.
